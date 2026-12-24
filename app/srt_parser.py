@@ -23,13 +23,28 @@ import re
 
 from app.models import SrtParseResult, TimelineEvent
 
-_TS_CORE = r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[,.](\d{1,3}))?"
-_TS_NON_CAP = r"(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?"
+_TS_CORE = r"(?:(\d+):)?(\d+):(\d{2})(?:[,.](\d{1,3}))?"
+_TS_NON_CAP = r"(?:\d+:)?\d+:\d{2}(?:[,.]\d{1,3})?"
 _DUAL_RANGE_RE = re.compile(rf"^\s*{_TS_CORE}\s*-->\s*{_TS_CORE}(?:\s+.*)?$")
 _LRC_PREFIX_RE = re.compile(rf"^((?:\s*\[{_TS_NON_CAP}\])+)(.*)$")
 _LRC_TAG_RE = re.compile(rf"\[{_TS_CORE}\]")
 _LRC_META_RE = re.compile(r"^\s*\[([a-zA-Z][a-zA-Z0-9_-]*):([^\]]*)\]\s*$")
 _SINGLE_LINE_RE = re.compile(rf"^\s*{_TS_CORE}(?:[ \t]+(.*))?$")
+
+# Shared clear-screen keywords aligned with frontend web/app.js CLEAR_TOKENS.
+CLEAR_SCREEN_TOKENS: frozenset[str] = frozenset({"-", "空", "清屏", "clear", "none", "blank"})
+
+
+def is_clear_code(code: str) -> bool:
+    """Return True if a timeline code represents an empty or explicit screen-clear marker."""
+    stripped = code.strip()
+    return not stripped or stripped.casefold() in CLEAR_SCREEN_TOKENS
+
+
+def normalize_timeline_code(code: str) -> str:
+    """Normalize explicit clear-screen keywords to empty string; strip regular codes."""
+    stripped = code.strip()
+    return "" if (not stripped or stripped.casefold() in CLEAR_SCREEN_TOKENS) else stripped
 
 
 @dataclass
@@ -144,6 +159,8 @@ def _resolve_single_end_times(
             continue
 
         # Last entry is single-timestamp: extend to end of video (default_end_ms) if known.
+        # Keep trailing empty clear-screen entries when default_end_ms is None so _resolve_overlaps
+        # can still truncate earlier overlapping dual-timestamp segments before stripping empty codes.
         if default_end_ms is not None:
             resolved.append(
                 TimelineEvent(
@@ -153,8 +170,7 @@ def _resolve_single_end_times(
                     code=entry.code,
                 )
             )
-        elif entry.code:
-            # No video duration known yet; mark as open-ended so renderer stretches it to video end.
+        else:
             resolved.append(
                 TimelineEvent(
                     index=idx + 1,
@@ -257,7 +273,7 @@ def parse_srt_text(text: str, *, default_end_ms: int | None = None) -> SrtParseR
         # 1. LRC bracketed single-timestamp tags (supports multiple tags on one line).
         lrc_match = _LRC_PREFIX_RE.match(lines[idx])
         if lrc_match:
-            prefix, rest = lrc_match.group(1), lrc_match.group(2).strip()
+            prefix, rest = lrc_match.group(1), normalize_timeline_code(lrc_match.group(2))
             tag_times: list[int] = []
             invalid_tag = False
             for tag in _LRC_TAG_RE.finditer(prefix):
@@ -303,8 +319,10 @@ def parse_srt_text(text: str, *, default_end_ms: int | None = None) -> SrtParseR
                 )
             else:
                 order += 1
-                # Empty code is preserved so dual-timestamp blank blocks can act as clear-screen intervals.
-                raw_entries.append(_RawEntry(order=order, start_ms=start_ms, end_ms=end_ms, code=code))
+                # Empty / clear-screen code is preserved so dual-timestamp blocks can act as clear-screen intervals.
+                raw_entries.append(
+                    _RawEntry(order=order, start_ms=start_ms, end_ms=end_ms, code=normalize_timeline_code(code))
+                )
             idx = next_idx
             continue
 
@@ -322,12 +340,26 @@ def parse_srt_text(text: str, *, default_end_ms: int | None = None) -> SrtParseR
 
             if inline_code:
                 order += 1
-                raw_entries.append(_RawEntry(order=order, start_ms=start_ms, end_ms=None, code=inline_code))
+                raw_entries.append(
+                    _RawEntry(
+                        order=order,
+                        start_ms=start_ms,
+                        end_ms=None,
+                        code=normalize_timeline_code(inline_code),
+                    )
+                )
                 idx += 1
             else:
                 body_code, next_idx = _consume_block_body(lines, idx + 1)
                 order += 1
-                raw_entries.append(_RawEntry(order=order, start_ms=start_ms, end_ms=None, code=body_code))
+                raw_entries.append(
+                    _RawEntry(
+                        order=order,
+                        start_ms=start_ms,
+                        end_ms=None,
+                        code=normalize_timeline_code(body_code),
+                    )
+                )
                 idx = next_idx
             continue
 

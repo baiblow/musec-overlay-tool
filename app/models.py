@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
+import math
 from pathlib import Path
 from typing import Literal
 
@@ -52,8 +53,8 @@ class LayoutConfig:
         if self.align != "top_left":
             raise ValueError(f"不支持的对齐方式：{self.align}")
         if self.scale_mode == "ratio":
-            if self.scale_ratio <= 0:
-                raise ValueError("缩放比例必须大于 0（例如 0.5 或 1.0）。")
+            if not math.isfinite(self.scale_ratio) or self.scale_ratio <= 0:
+                raise ValueError("缩放比例必须是大于 0 的有限数字（例如 0.5 或 1.0）。")
         elif self.scale_mode == "width":
             if not self.target_width or self.target_width <= 0:
                 raise ValueError("选择「指定目标宽度」时，请填写大于 0 的目标宽度（像素）。")

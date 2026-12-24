@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-24T14:54:57Z",
-  "updated_at": "2026-12-24T15:04:54Z",
+  "updated_at": "2026-12-24T15:32:20Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "7b4ec67a00460fe6b6920bf0333511d635e579936e8eab4e42ef6874fbb29d78",
-      "size": 12279,
-      "normalized_sha256": "7b4ec67a00460fe6b6920bf0333511d635e579936e8eab4e42ef6874fbb29d78"
+      "sha256": "eaca7f870c189db840e0d4a42f6f0886e749fd523f5db613875fefa8a9b369ca",
+      "size": 12684,
+      "normalized_sha256": "eaca7f870c189db840e0d4a42f6f0886e749fd523f5db613875fefa8a9b369ca"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -65,15 +65,15 @@
     },
     "app/models.py": {
       "role": "index",
-      "sha256": "76b8bf9769aada2bbaf29de4cb56776646ab7422877da23c217ea97056e4deaa",
-      "size": 4501,
-      "normalized_sha256": "76b8bf9769aada2bbaf29de4cb56776646ab7422877da23c217ea97056e4deaa"
+      "sha256": "475f08dc12f6d7c14eb278a9fa3d3c0e28bacd2e0a853fd0bbf2a3461eb70e4e",
+      "size": 4571,
+      "normalized_sha256": "475f08dc12f6d7c14eb278a9fa3d3c0e28bacd2e0a853fd0bbf2a3461eb70e4e"
     },
     "app/packs.py": {
       "role": "index",
-      "sha256": "e547daec47663fcbf601651b1078755a7cb42b123d05a6a8a73bf5969128a45d",
-      "size": 5779,
-      "normalized_sha256": "e547daec47663fcbf601651b1078755a7cb42b123d05a6a8a73bf5969128a45d"
+      "sha256": "b0507f45995d2071199912850e206b6404fc9dd19ef71dd341b1ab6e3351d0a6",
+      "size": 8252,
+      "normalized_sha256": "b0507f45995d2071199912850e206b6404fc9dd19ef71dd341b1ab6e3351d0a6"
     },
     "app/renderer.py": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "app/srt_parser.py": {
       "role": "index",
-      "sha256": "1484452e9d35a62ecbddbd620e906c2acf7662f5359367d65a2fab5a37cfff0f",
-      "size": 15505,
-      "normalized_sha256": "1484452e9d35a62ecbddbd620e906c2acf7662f5359367d65a2fab5a37cfff0f"
+      "sha256": "a6d9d7218f966329e062235ac5b3d83485ecf70a65d4d238f8786423ba58cf73",
+      "size": 16700,
+      "normalized_sha256": "a6d9d7218f966329e062235ac5b3d83485ecf70a65d4d238f8786423ba58cf73"
     },
     "bin/FFMPEG_LICENSE.txt": {
       "role": "index",
@@ -156,6 +156,12 @@
       "size": 3929,
       "normalized_sha256": "04fdc985278ef99f0291b366a4c395a36a5afe177c8b03063c99666aadb3eba4"
     },
+    "docs/specs/004-bugfix-hardening.md": {
+      "role": "index",
+      "sha256": "a9cad71d58d8feca22967e2bea53e3d3243fdf1564eec9da000ffd9d5d1152b5",
+      "size": 3672,
+      "normalized_sha256": "a9cad71d58d8feca22967e2bea53e3d3243fdf1564eec9da000ffd9d5d1152b5"
+    },
     "packaging/build_portable.py": {
       "role": "index",
       "sha256": "ee5ad66676210f7a0cac534a270ecff93a96286045a84f8a691353d432d7e060",
@@ -209,6 +215,12 @@
       "sha256": "c9ec510e2f578d72a1b9e38b6b632d413192fa28be6329c284452c9189c6d993",
       "size": 10021,
       "normalized_sha256": "c9ec510e2f578d72a1b9e38b6b632d413192fa28be6329c284452c9189c6d993"
+    },
+    "tests/test_batch1_hardening.py": {
+      "role": "observe",
+      "sha256": "867a95fbaa94fb690a6299e3c0fcb9f1b3505390e58821d06949459d95f9f3f6",
+      "size": 5215,
+      "normalized_sha256": "867a95fbaa94fb690a6299e3c0fcb9f1b3505390e58821d06949459d95f9f3f6"
     },
     "tests/test_edge_pitfalls.py": {
       "role": "observe",

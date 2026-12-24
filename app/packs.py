@@ -8,10 +8,14 @@ and stem-based matching remain 100% consistent with rendering.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+from io import BytesIO
 from pathlib import Path
 import re
 
-from app.assets import SUPPORTED_ASSET_EXTENSIONS, AssetCatalog
+from PIL import Image, UnidentifiedImageError
+
+from app.assets import SUPPORTED_ASSET_EXTENSIONS, AssetCatalog, normalize_asset_code
 
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -36,6 +40,7 @@ class PackInfo:
     codes: list[str] = field(default_factory=list)
     code_to_filename: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    revision: str = ""
 
 
 def is_safe_pack_name(pack_name: str) -> bool:
@@ -47,9 +52,39 @@ def is_safe_pack_name(pack_name: str) -> bool:
         return False
     if _INVALID_NAME_CHARS_RE.search(stripped):
         return False
-    if stripped.upper() in _WINDOWS_RESERVED_NAMES:
+    base_name = stripped.split(".", 1)[0].upper()
+    if base_name in _WINDOWS_RESERVED_NAMES:
         return False
     return True
+
+
+def _validate_image_bytes(filename: str, content: bytes) -> None:
+    """Verify uploaded bytes decode as a real, non-corrupted image via Pillow."""
+    try:
+        with Image.open(BytesIO(content)) as im:
+            im.verify()
+        with Image.open(BytesIO(content)) as im:
+            im.load()
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+        raise ValueError(f"素材文件「{filename}」不是有效的图片或已损坏，请检查后再上传。") from exc
+
+
+def _compute_pack_revision(asset_paths: list[Path]) -> str:
+    """Compute a deterministic content revision digest for cache-busting preview URLs."""
+    digest = hashlib.sha256()
+    for path in sorted(asset_paths, key=lambda p: p.name.casefold()):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\x00")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            try:
+                st = path.stat()
+                digest.update(f"{st.st_size}:{st.st_mtime_ns}".encode("ascii"))
+            except OSError:
+                pass
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
 
 
 def _sanitize_asset_filename(filename: str) -> str | None:
@@ -92,6 +127,7 @@ class PackManager:
         items = sorted(catalog.mapping.items(), key=lambda kv: kv[1].stem.casefold())
         codes = [path.stem for _norm, path in items]
         code_to_filename = {path.stem: path.name for _norm, path in items}
+        revision = _compute_pack_revision([path for _norm, path in items])
         return PackInfo(
             name=directory.name,
             path=directory,
@@ -99,6 +135,7 @@ class PackManager:
             codes=codes,
             code_to_filename=code_to_filename,
             warnings=list(catalog.warnings),
+            revision=revision,
         )
 
     def list_packs(self) -> list[PackInfo]:
@@ -129,19 +166,38 @@ class PackManager:
         return catalog.resolve(code)
 
     def create_or_update_pack(self, pack_name: str, files: list[tuple[str, bytes]]) -> PackInfo:
-        """Create or update a named pack directory with validated image/GIF files."""
+        """Create or update a named pack directory with validated image/GIF files.
+
+        Per DEC-2: validates every image via Pillow before writing, preserves unrelated
+        existing assets, and removes stale same-stem files with older extensions so newly
+        uploaded replacements (e.g. PNG replacing GIF) take effect immediately.
+        """
         target_dir = self._resolve_pack_dir_unchecked(pack_name)
         valid_files: list[tuple[str, bytes]] = []
         for raw_name, content in files:
             safe_name = _sanitize_asset_filename(raw_name)
             if safe_name is None or not content:
                 continue
+            _validate_image_bytes(safe_name, content)
             valid_files.append((safe_name, content))
 
         if not valid_files:
             raise ValueError("请至少上传 1 张有效图片或 GIF 素材（支持 PNG / JPG / WebP / GIF）。")
 
+        uploaded_names_by_stem: dict[str, set[str]] = {}
+        for safe_name, _content in valid_files:
+            stem_key = normalize_asset_code(Path(safe_name).stem)
+            uploaded_names_by_stem.setdefault(stem_key, set()).add(safe_name.casefold())
+
         target_dir.mkdir(parents=True, exist_ok=True)
+        for existing in list(target_dir.iterdir()):
+            if not existing.is_file() or existing.suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
+                continue
+            existing_stem = normalize_asset_code(existing.stem)
+            keep_names = uploaded_names_by_stem.get(existing_stem)
+            if keep_names is not None and existing.name.casefold() not in keep_names:
+                existing.unlink(missing_ok=True)
+
         for safe_name, content in valid_files:
             (target_dir / safe_name).write_bytes(content)
 
