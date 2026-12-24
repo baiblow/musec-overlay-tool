@@ -1,0 +1,144 @@
+"""Pure-Python domain data models (decoupled from FastAPI/web layer, Constitution C6)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from fractions import Fraction
+from pathlib import Path
+from typing import Literal
+
+ScaleMode = Literal["ratio", "width", "height", "box"]
+AlignMode = Literal["top_left"]
+JobStatus = Literal["queued", "running", "completed", "failed"]
+
+
+@dataclass(frozen=True)
+class TimelineEvent:
+    """A single normalized timeline segment (code, start_ms, end_ms).
+
+    end_ms is normally an integer; None may only appear for a trailing
+    single-timestamp entry parsed without knowing the source video duration yet,
+    and is resolved to video_info.duration_ms before rendering.
+    """
+
+    index: int
+    start_ms: int
+    end_ms: int | None
+    code: str
+
+
+@dataclass(frozen=True)
+class SrtParseResult:
+    """Result of parsing subtitle timeline data."""
+
+    events: list[TimelineEvent] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class LayoutConfig:
+    """Overlay placement and scaling parameters (aligned top-left per Constitution C2)."""
+
+    x: int = 0
+    y: int = 0
+    scale_mode: ScaleMode = "ratio"
+    scale_ratio: float = 1.0
+    target_width: int | None = None
+    target_height: int | None = None
+    align: AlignMode = "top_left"
+
+    def validate(self) -> None:
+        """Validate layout parameters before asset preparation."""
+        if self.align != "top_left":
+            raise ValueError(f"不支持的对齐方式：{self.align}")
+        if self.scale_mode == "ratio":
+            if self.scale_ratio <= 0:
+                raise ValueError("缩放比例必须大于 0（例如 0.5 或 1.0）。")
+        elif self.scale_mode == "width":
+            if not self.target_width or self.target_width <= 0:
+                raise ValueError("选择「指定目标宽度」时，请填写大于 0 的目标宽度（像素）。")
+        elif self.scale_mode == "height":
+            if not self.target_height or self.target_height <= 0:
+                raise ValueError("选择「指定目标高度」时，请填写大于 0 的目标高度（像素）。")
+        elif self.scale_mode == "box":
+            if not self.target_width or self.target_width <= 0 or not self.target_height or self.target_height <= 0:
+                raise ValueError("选择「等比装入目标框」时，目标宽度和目标高度都必须大于 0（像素）。")
+        else:
+            raise ValueError(f"不支持的缩放方式：{self.scale_mode}")
+
+
+@dataclass(frozen=True)
+class VideoInfo:
+    """Source video metadata probed via ffprobe."""
+
+    width: int
+    height: int
+    fps: Fraction
+    duration_ms: int
+    total_frames: int
+    has_audio: bool
+    audio_codec: str | None = None
+    is_vfr: bool = False
+    rotation: int = 0
+
+
+@dataclass(frozen=True)
+class CachedAsset:
+    """Pre-scaled RGBA byte frames placed on the unified top-left transparent canvas."""
+
+    code: str
+    is_animated: bool
+    frames: tuple[bytes, ...]
+    durations_ms: tuple[int, ...]
+    total_duration_ms: int
+
+
+@dataclass(frozen=True)
+class PreparedAssetCache:
+    """Memory cache for all referenced assets sharing one fixed local canvas size."""
+
+    canvas_width: int
+    canvas_height: int
+    empty_frame: bytes
+    assets: dict[str, CachedAsset] = field(default_factory=dict)
+    missing_codes: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    estimated_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class RenderResult:
+    """Output metadata produced by a completed overlay render."""
+
+    output_path: Path
+    duration_ms: int
+    total_frames: int
+    canvas_size: tuple[int, int]
+    missing_codes: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class VideoSession:
+    """Cached uploaded source video reused across pack switches and layout tweaks."""
+
+    video_id: str
+    filename: str
+    path: Path
+    info: VideoInfo
+    created_at: float
+
+
+@dataclass
+class JobRecord:
+    """In-memory status record for a background render task."""
+
+    job_id: str
+    work_dir: Path
+    status: JobStatus = "queued"
+    progress: int = 0
+    message: str = "等待处理"
+    output_path: Path | None = None
+    missing_codes: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    error: str | None = None

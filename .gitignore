@@ -1,0 +1,18 @@
+# Local isolated environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local portable media binaries (bundled at build time, kept out of git)
+bin/*.exe
+
+# Packaging outputs
+build/
+dist/
+*.spec
+
+# Runtime temporary outputs & logs
+tmp/
+*.log
+demo_samples/*.mp4
