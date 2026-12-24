@@ -163,7 +163,12 @@ def _build_uvicorn_config(fastapi_app, host: str, port: int) -> uvicorn.Config:
 
 
 def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManager) -> bool:
-    """Launch native pywebview window. Returns False if pywebview/GUI cannot start."""
+    """Launch native pywebview window. Returns False if pywebview/GUI cannot start.
+
+    Only signals `server.should_exit = True` when the desktop window actually opened and
+    closed normally; initialization failures leave the local HTTP server running so
+    `--mode auto` can seamlessly fall back to the system browser (B5-01).
+    """
     try:
         import webview
     except Exception:
@@ -183,12 +188,21 @@ def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManage
         )
         api.bind_window(window)
         webview.start()
+        server.should_exit = True
         return True
     except Exception as exc:
         print(f"桌面窗口模式初始化失败，自动回退浏览器模式：{exc}", file=sys.stderr)
         return False
-    finally:
+
+
+def _wait_server_thread_interruptible(server_thread: threading.Thread, server: uvicorn.Server) -> None:
+    """Wait on the uvicorn thread while remaining responsive to Ctrl+C on Windows (B5-02)."""
+    try:
+        while server_thread.is_alive():
+            server_thread.join(timeout=0.5)
+    except KeyboardInterrupt:
         server.should_exit = True
+        server_thread.join(timeout=3.0)
 
 
 def main() -> None:
@@ -232,9 +246,24 @@ def main() -> None:
 
         job_manager = JobManager()
         pack_manager = PackManager(packs_dir)
-        fastapi_app = create_app(job_manager=job_manager, pack_manager=pack_manager)
+        browser_shutdown_enabled = {"enabled": args.mode == "browser" and not args.headless}
+        server_holder: dict[str, uvicorn.Server | None] = {"server": None}
+
+        def _request_server_shutdown() -> None:
+            terminate_active_ffmpeg_processes()
+            active_server = server_holder["server"]
+            if active_server is not None:
+                active_server.should_exit = True
+
+        fastapi_app = create_app(
+            job_manager=job_manager,
+            pack_manager=pack_manager,
+            shutdown_callback=_request_server_shutdown,
+            can_shutdown=lambda: browser_shutdown_enabled["enabled"],
+        )
         config = _build_uvicorn_config(fastapi_app, host=args.host, port=port)
         server = uvicorn.Server(config)
+        server_holder["server"] = server
 
         if args.headless:
             server.run()
@@ -244,6 +273,7 @@ def main() -> None:
             server_thread = threading.Thread(target=server.run, daemon=True)
             server_thread.start()
             if not _wait_until_ready(url, timeout_seconds=20.0):
+                server.should_exit = True
                 raise RuntimeError("本地服务在 20 秒内未能就绪。")
 
             opened_desktop = _run_desktop_window(url, server, job_manager)
@@ -253,9 +283,12 @@ def main() -> None:
 
             # Fallback to system browser if desktop window failed under --mode auto
             if args.mode == "desktop":
+                server.should_exit = True
+                server_thread.join(timeout=3.0)
                 raise RuntimeError("桌面窗口模式启动失败，请改用 --mode browser 启动。")
+            browser_shutdown_enabled["enabled"] = True
             webbrowser.open(url)
-            server_thread.join()
+            _wait_server_thread_interruptible(server_thread, server)
             return
 
         # Browser mode
