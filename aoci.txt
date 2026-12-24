@@ -1,7 +1,7 @@
 #AOCI-ROOT-MANIFEST: 1
 #Format-Version: cognition-volumes/v1
 #Locale: zh-CN
-#Project: code
-#Global-Invariants: -
+#Project: 通用视频素材贴图合成工具：按单/双时间戳时间轴（.srt/.lrc/.txt）将静图与循环GIF透明叠加到MP4，提供原生网页空格打轴、可视化拖拽缩放、多素材包一键换肤与pywebview便携桌面版
+#Global-Invariants: 通用编码-文件名映射且不做MIDI解析或听音识谱；严禁FFmpeg concat或多overlay串联，固定单条RGBA stdin管道加单次overlay输出libx264+yuv420p+faststart并后台排空stderr防死锁；统一局部画布左上角(0,0)对齐，GIF按取模时间确定性重播且有内存上限护栏；app核心模块禁导入fastapi/starlette，二进制与目录经runtime.py解析且临时文件禁入安装目录，缺图与非法编码安全容错不中断
 #Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
 #Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled
