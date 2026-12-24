@@ -6,9 +6,12 @@ handles HTTP endpoints, safe upload streaming, static asset serving, and seriali
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import math
 import mimetypes
 from pathlib import Path
 import shutil
+import threading
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
@@ -70,9 +73,18 @@ def _parse_float(raw: str | None, field_label: str, default: float = 1.0) -> flo
     if raw is None or raw.strip() == "":
         return default
     try:
-        return float(raw.strip())
+        value = float(raw.strip())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"{field_label}必须是数字，收到：{raw}") from exc
+    if not math.isfinite(value):
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是有限数字，收到：{raw}")
+    return value
+
+
+def _parse_bool_flag(raw: object) -> bool:
+    if not isinstance(raw, str):
+        return False
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _serialize_pack(pack: PackInfo) -> dict:
@@ -82,12 +94,16 @@ def _serialize_pack(pack: PackInfo) -> dict:
         "codes": pack.codes,
         "code_to_filename": pack.code_to_filename,
         "warnings": pack.warnings,
+        "revision": pack.revision,
     }
 
 
 def create_app(
     job_manager: JobManager | None = None,
     pack_manager: PackManager | None = None,
+    *,
+    shutdown_callback: Callable[[], None] | None = None,
+    can_shutdown: Callable[[], bool] | bool | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     app = FastAPI(
@@ -96,6 +112,15 @@ def create_app(
     )
     app.state.job_manager = job_manager or JobManager()
     app.state.pack_manager = pack_manager or PackManager(get_packs_dir())
+
+    def _is_shutdown_enabled() -> bool:
+        if shutdown_callback is None:
+            return False
+        if callable(can_shutdown):
+            return bool(can_shutdown())
+        if can_shutdown is not None:
+            return bool(can_shutdown)
+        return True
 
     web_dir = get_web_dir()
     if web_dir.is_dir():
@@ -128,8 +153,18 @@ def create_app(
                 "work_root": str(get_work_root()),
                 "packs_dir": str(packs_mgr.packs_dir),
                 "pipeline_ready": ffmpeg.available and ffprobe.available,
+                "can_shutdown": _is_shutdown_enabled(),
             }
         )
+
+    @app.post("/api/shutdown")
+    def request_shutdown() -> JSONResponse:
+        if not _is_shutdown_enabled() or shutdown_callback is None:
+            raise HTTPException(status_code=403, detail="当前运行模式未开启网页关闭服务功能。")
+        timer = threading.Timer(0.15, shutdown_callback)
+        timer.daemon = True
+        timer.start()
+        return JSONResponse({"shutting_down": True})
 
     @app.post("/api/videos")
     async def upload_session_video(request: Request) -> JSONResponse:
@@ -226,7 +261,11 @@ def create_app(
         if asset_path is None or not asset_path.is_file():
             raise HTTPException(status_code=404, detail=f"素材包「{pack_name}」中未找到编码「{code}」")
         mime, _ = mimetypes.guess_type(str(asset_path))
-        return FileResponse(path=asset_path, media_type=mime or "application/octet-stream")
+        return FileResponse(
+            path=asset_path,
+            media_type=mime or "application/octet-stream",
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
 
     @app.post("/api/timeline/parse")
     async def parse_timeline_endpoint(request: Request) -> JSONResponse:
@@ -235,6 +274,7 @@ def create_app(
             srt_item = form.get("srt")
             srt_text_item = form.get("srt_text")
             default_end_raw = form.get("default_end_ms")
+            preserve_clear = _parse_bool_flag(form.get("preserve_clear_points"))
             default_end_ms = _parse_optional_int(
                 default_end_raw if isinstance(default_end_raw, str) else None,
                 "视频总时长",
@@ -246,7 +286,11 @@ def create_app(
             else:
                 raise HTTPException(status_code=400, detail="请提供时间轴文件或文本内容。")
 
-            parsed = parse_srt_bytes(raw_bytes, default_end_ms=default_end_ms)
+            parsed = parse_srt_bytes(
+                raw_bytes,
+                default_end_ms=default_end_ms,
+                keep_clear_events=preserve_clear,
+            )
             return JSONResponse(
                 {
                     "events": [
@@ -255,6 +299,7 @@ def create_app(
                             "start_ms": ev.start_ms,
                             "end_ms": ev.end_ms,
                             "code": ev.code,
+                            "explicit_end": ev.explicit_end,
                         }
                         for ev in parsed.events
                     ],
@@ -315,11 +360,18 @@ def create_app(
             video_item = form.get("video")
             reused_video_session = None
             if isinstance(video_id_raw, str) and video_id_raw.strip():
-                reused_video_session = manager.get_video_session(video_id_raw.strip())
+                reused_video_session = manager.touch_video_session(video_id_raw.strip())
                 if reused_video_session is None and not (
                     isinstance(video_item, StarletteUploadFile) and video_item.filename
                 ):
-                    raise HTTPException(status_code=400, detail="源视频缓存已过期，请重新选择视频文件。")
+                    return JSONResponse(
+                        status_code=400,
+                        content={
+                            "detail": "源视频缓存已过期，请重新选择视频文件。",
+                            "error_code": "video_session_expired",
+                        },
+                        headers={"X-Error-Code": "video_session_expired"},
+                    )
             elif not (isinstance(video_item, StarletteUploadFile) and video_item.filename):
                 raise HTTPException(status_code=400, detail="请先选择一个源视频文件。")
 
@@ -368,6 +420,7 @@ def create_app(
                     layout=layout,
                     cleanup_video_after=cleanup_video_after,
                     cleanup_assets_after=cleanup_assets_after,
+                    video_id=reused_video_session.video_id if reused_video_session is not None else None,
                 )
             except HTTPException:
                 shutil.rmtree(work_dir, ignore_errors=True)

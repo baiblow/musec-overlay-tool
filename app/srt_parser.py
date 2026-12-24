@@ -125,6 +125,7 @@ def _resolve_single_end_times(
                     start_ms=entry.start_ms,
                     end_ms=entry.end_ms,
                     code=entry.code,
+                    explicit_end=True,
                 )
             )
             continue
@@ -154,6 +155,7 @@ def _resolve_single_end_times(
                     start_ms=entry.start_ms,
                     end_ms=clamped_end,
                     code=entry.code,
+                    explicit_end=False,
                 )
             )
             continue
@@ -168,6 +170,7 @@ def _resolve_single_end_times(
                     start_ms=entry.start_ms,
                     end_ms=default_end_ms,
                     code=entry.code,
+                    explicit_end=False,
                 )
             )
         else:
@@ -177,6 +180,7 @@ def _resolve_single_end_times(
                     start_ms=entry.start_ms,
                     end_ms=None,
                     code=entry.code,
+                    explicit_end=False,
                 )
             )
 
@@ -187,14 +191,29 @@ def _end_value(end_ms: int | None) -> float:
     return math.inf if end_ms is None else float(end_ms)
 
 
-def _resolve_overlaps(events: list[TimelineEvent]) -> tuple[list[TimelineEvent], list[str]]:
+def _resolve_overlaps(
+    events: list[TimelineEvent],
+    *,
+    keep_clear_events: bool = False,
+) -> tuple[list[TimelineEvent], list[str]]:
     """Resolve overlapping intervals so later-starting entries win in overlapping ranges.
 
     Empty-code segments participate in overlap resolution so manual clear-screen entries
-    accurately truncate/cut earlier overlapping visuals, then get removed before return.
+    accurately truncate/cut earlier overlapping visuals. By default they are removed before
+    return; when keep_clear_events=True (editable table import), they are preserved in place.
     """
     if len(events) <= 1:
-        return [e for e in events if e.code], []
+        kept = list(events) if keep_clear_events else [e for e in events if e.code]
+        return [
+            TimelineEvent(
+                index=idx,
+                start_ms=e.start_ms,
+                end_ms=e.end_ms,
+                code=e.code,
+                explicit_end=e.explicit_end,
+            )
+            for idx, e in enumerate(kept, start=1)
+        ], []
 
     ordered = sorted(events, key=lambda e: (e.start_ms, e.index))
     resolved: list[TimelineEvent] = []
@@ -228,6 +247,7 @@ def _resolve_overlaps(events: list[TimelineEvent]) -> tuple[list[TimelineEvent],
                         start_ms=ex_start,
                         end_ms=inc_start,
                         code=existing.code,
+                        explicit_end=existing.explicit_end,
                     )
                 )
             if incoming.end_ms is not None and ex_end > inc_end:
@@ -237,6 +257,7 @@ def _resolve_overlaps(events: list[TimelineEvent]) -> tuple[list[TimelineEvent],
                         start_ms=incoming.end_ms,
                         end_ms=existing.end_ms,
                         code=existing.code,
+                        explicit_end=existing.explicit_end,
                     )
                 )
 
@@ -244,14 +265,26 @@ def _resolve_overlaps(events: list[TimelineEvent]) -> tuple[list[TimelineEvent],
         next_resolved.sort(key=lambda e: (e.start_ms, _end_value(e.end_ms)))
         resolved = next_resolved
 
+    filtered = resolved if keep_clear_events else [ev for ev in resolved if ev.code]
     visible_events = [
-        TimelineEvent(index=idx, start_ms=e.start_ms, end_ms=e.end_ms, code=e.code)
-        for idx, e in enumerate((ev for ev in resolved if ev.code), start=1)
+        TimelineEvent(
+            index=idx,
+            start_ms=e.start_ms,
+            end_ms=e.end_ms,
+            code=e.code,
+            explicit_end=e.explicit_end,
+        )
+        for idx, e in enumerate(filtered, start=1)
     ]
     return visible_events, warnings
 
 
-def parse_srt_text(text: str, *, default_end_ms: int | None = None) -> SrtParseResult:
+def parse_srt_text(
+    text: str,
+    *,
+    default_end_ms: int | None = None,
+    keep_clear_events: bool = False,
+) -> SrtParseResult:
     """Parse dual-timestamp (.srt) and/or single-timestamp (.lrc / plain text) timeline text."""
     normalized = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     if not normalized.strip():
@@ -372,13 +405,18 @@ def parse_srt_text(text: str, *, default_end_ms: int | None = None) -> SrtParseR
         idx += 1
 
     filled, single_warnings = _resolve_single_end_times(raw_entries, default_end_ms=default_end_ms)
-    resolved, overlap_warnings = _resolve_overlaps(filled)
+    resolved, overlap_warnings = _resolve_overlaps(filled, keep_clear_events=keep_clear_events)
     warnings.extend(single_warnings)
     warnings.extend(overlap_warnings)
     return SrtParseResult(events=resolved, warnings=warnings)
 
 
-def parse_srt_bytes(raw: bytes, *, default_end_ms: int | None = None) -> SrtParseResult:
+def parse_srt_bytes(
+    raw: bytes,
+    *,
+    default_end_ms: int | None = None,
+    keep_clear_events: bool = False,
+) -> SrtParseResult:
     """Decode raw timeline file bytes (UTF-8-SIG / UTF-16 / GBK / GB18030 fallback) and parse events."""
     decode_warnings: list[str] = []
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -396,12 +434,17 @@ def parse_srt_bytes(raw: bytes, *, default_end_ms: int | None = None) -> SrtPars
                 text = raw.decode("gb18030", errors="replace")
                 decode_warnings.append("检测到时间轴文件存在异常字符，已按兼容模式读取。")
 
-    result = parse_srt_text(text, default_end_ms=default_end_ms)
+    result = parse_srt_text(text, default_end_ms=default_end_ms, keep_clear_events=keep_clear_events)
     if decode_warnings:
         return SrtParseResult(events=result.events, warnings=[*decode_warnings, *result.warnings])
     return result
 
 
-def parse_srt_file(path: Path, *, default_end_ms: int | None = None) -> SrtParseResult:
+def parse_srt_file(
+    path: Path,
+    *,
+    default_end_ms: int | None = None,
+    keep_clear_events: bool = False,
+) -> SrtParseResult:
     """Read a timeline file (.srt / .lrc / .txt) from disk and parse its events."""
-    return parse_srt_bytes(path.read_bytes(), default_end_ms=default_end_ms)
+    return parse_srt_bytes(path.read_bytes(), default_end_ms=default_end_ms, keep_clear_events=keep_clear_events)

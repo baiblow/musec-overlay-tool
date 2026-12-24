@@ -26,6 +26,7 @@ class TimelineEvent:
     start_ms: int
     end_ms: int | None
     code: str
+    explicit_end: bool = True
 
 
 @dataclass(frozen=True)
