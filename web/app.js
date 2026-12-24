@@ -1,6 +1,7 @@
 (() => {
   // === DOM References ===
   const healthBadge = document.getElementById("healthBadge");
+  const shutdownBtn = document.getElementById("shutdownBtn");
   const videoInput = document.getElementById("videoInput");
   const videoMetaBadge = document.getElementById("videoMetaBadge");
   const videoCacheHint = document.getElementById("videoCacheHint");
@@ -32,6 +33,7 @@
   const widthGroup = document.getElementById("widthGroup");
   const heightGroup = document.getElementById("heightGroup");
   const normCoordHint = document.getElementById("normCoordHint");
+  const resetPosBtn = document.getElementById("resetPosBtn");
 
   const assetSourceTabs = document.getElementById("assetSourceTabs");
   const packPanel = document.getElementById("packPanel");
@@ -66,6 +68,7 @@
   const rewindOnUndo = document.getElementById("rewindOnUndo");
   const resetQueuePtrBtn = document.getElementById("resetQueuePtrBtn");
   const srtFileInput = document.getElementById("srtFileInput");
+  const importedFileHint = document.getElementById("importedFileHint");
   const importFileToTableBtn = document.getElementById("importFileToTableBtn");
   const timelineCount = document.getElementById("timelineCount");
   const timelineBody = document.getElementById("timelineBody");
@@ -94,6 +97,9 @@
     localVideoUrl: null,
     videoSessionId: null,
     videoUploading: false,
+    videoUploadSeq: 0,
+    videoUploadController: null,
+    videoUploadPromise: null,
     videoWidth: 0,
     videoHeight: 0,
     videoDurationMs: 0,
@@ -110,6 +116,7 @@
     currentNaturalSize: { width: 220, height: 180 },
 
     timelineMode: "tap", // "tap" | "file"
+    lastSelectedTimelineFile: null,
     queueCodes: [],
     queueCursor: 0,
     // Each entry: { id, startMs, endMs: number | null, code: string, fromQueue: boolean }
@@ -223,9 +230,15 @@
 
   async function saveTextDownload(filename, content) {
     if (hasPywebviewApi() && typeof window.pywebview.api.save_text_file === "function") {
-      const res = await window.pywebview.api.save_text_file(filename, content);
-      if (res && res.saved) {
-        statusText.textContent = `已保存到：${res.path}`;
+      try {
+        const res = await window.pywebview.api.save_text_file(filename, content);
+        if (res && res.saved) {
+          statusText.textContent = `已保存到：${res.path}`;
+        } else if (res && res.error) {
+          showError(res.error);
+        }
+      } catch (err) {
+        showError(`导出保存失败：${err && err.message ? err.message : err}`);
       }
       return;
     }
@@ -241,21 +254,58 @@
   }
 
   // === Health & Packs ===
+  const FFMPEG_SOURCE_LABELS = {
+    bundled: "内置便携 FFmpeg",
+    project_bin: "项目本地 FFmpeg",
+    env_override: "自定义路径 FFmpeg",
+    system_path: "系统环境 FFmpeg",
+  };
+
   async function refreshHealth() {
     try {
       const resp = await fetch("/api/health");
       const data = await safeReadJson(resp);
       if (data.status === "ok" && data.pipeline_ready) {
-        healthBadge.textContent = `本地环境就绪（内置 FFmpeg）`;
+        const srcKey = data.ffmpeg && data.ffmpeg.source ? data.ffmpeg.source : "";
+        const srcLabel = FFMPEG_SOURCE_LABELS[srcKey] || "FFmpeg";
+        healthBadge.textContent = `本地环境就绪（${srcLabel}）`;
         healthBadge.className = "badge badge-ok";
       } else {
         healthBadge.textContent = "缺少 FFmpeg / FFprobe";
         healthBadge.className = "badge badge-warn";
       }
+      if (shutdownBtn) {
+        shutdownBtn.classList.toggle("hidden", !data.can_shutdown);
+      }
     } catch (_err) {
       healthBadge.textContent = "无法连接本地服务";
       healthBadge.className = "badge badge-warn";
     }
+  }
+
+  if (shutdownBtn) {
+    shutdownBtn.addEventListener("click", async () => {
+      if (!window.confirm("确定要关闭本地后台服务并退出程序吗？正在进行的合成任务会被中断。")) return;
+      shutdownBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/shutdown", { method: "POST" });
+        if (resp.ok) {
+          clearPolling();
+          healthBadge.textContent = "后台服务已关闭";
+          healthBadge.className = "badge badge-warn";
+          statusText.textContent = "本地服务已安全关闭，现在可以直接关闭此浏览器标签页。";
+          renderBtn.disabled = true;
+        } else {
+          const data = await safeReadJson(resp);
+          showError(formatApiError(data, "关闭服务失败"));
+          shutdownBtn.disabled = false;
+        }
+      } catch (_err) {
+        healthBadge.textContent = "后台服务已关闭";
+        healthBadge.className = "badge badge-warn";
+        statusText.textContent = "本地服务已关闭，现在可以关闭此浏览器标签页。";
+      }
+    });
   }
 
   async function loadPacks(preferredName = null) {
@@ -327,12 +377,14 @@
     for (const url of state.uploadedBlobUrls) URL.revokeObjectURL(url);
     state.uploadedBlobUrls = [];
     state.previewAssetMap.clear();
+    state.currentPreviewImgUrl = "";
 
     if (state.assetSource === "pack") {
       const pack = state.packs.find((p) => p.name === state.selectedPack);
       if (!pack) return;
+      const rev = encodeURIComponent(pack.revision || String(Date.now()));
       for (const code of pack.codes) {
-        const url = `/api/packs/${encodeURIComponent(pack.name)}/preview/${encodeURIComponent(code)}`;
+        const url = `/api/packs/${encodeURIComponent(pack.name)}/preview/${encodeURIComponent(code)}?v=${rev}`;
         state.previewAssetMap.set(normCode(code), {
           url,
           displayCode: code,
@@ -411,9 +463,21 @@
   // === Source Video Loading & Background Session Caching ===
   async function handleVideoSelected(file) {
     if (!file) return;
+    if (state.videoUploadController) {
+      try {
+        state.videoUploadController.abort();
+      } catch (_err) {}
+    }
+    const seq = ++state.videoUploadSeq;
+    const controller = new AbortController();
+    state.videoUploadController = controller;
+
     state.sourceFile = file;
     state.videoSessionId = null;
     state.lastRenderedPack = null;
+    state.videoWidth = 0;
+    state.videoHeight = 0;
+    state.videoDurationMs = 0;
 
     if (state.localVideoUrl) URL.revokeObjectURL(state.localVideoUrl);
     state.localVideoUrl = URL.createObjectURL(file);
@@ -424,32 +488,42 @@
     videoMetaBadge.textContent = "读取视频信息…";
     videoCacheHint.textContent = "正在后台缓存源视频以便后续免重传换包…";
 
-    // Upload in background to establish reusable video_id session
+    // Upload in background to establish reusable video_id session (race-safe via seq + AbortController)
     state.videoUploading = true;
-    try {
-      const fd = new FormData();
-      fd.append("video", file);
-      const resp = await fetch("/api/videos", { method: "POST", body: fd });
-      const data = await safeReadJson(resp);
-      if (resp.ok && data.video_id) {
-        state.videoSessionId = data.video_id;
-        state.videoWidth = data.width || state.videoWidth;
-        state.videoHeight = data.height || state.videoHeight;
-        state.videoDurationMs = data.duration_ms || state.videoDurationMs;
-        videoMetaBadge.textContent = `${data.width}×${data.height} · ${data.fps}fps · ${(data.duration_ms / 1000).toFixed(1)}s`;
-        videoCacheHint.textContent = "源视频已就绪：切换素材包或改坐标可直接重新导出，无需重传";
-        recalcViewportRect();
-        renderTimelineTable();
-        updateOverlayVisual();
-        updateRenderButtonLabel();
-      } else {
+    const uploadTask = (async () => {
+      try {
+        const fd = new FormData();
+        fd.append("video", file);
+        const resp = await fetch("/api/videos", { method: "POST", body: fd, signal: controller.signal });
+        const data = await safeReadJson(resp);
+        if (seq !== state.videoUploadSeq) return;
+        if (resp.ok && data.video_id) {
+          state.videoSessionId = data.video_id;
+          state.videoWidth = data.width || state.videoWidth;
+          state.videoHeight = data.height || state.videoHeight;
+          state.videoDurationMs = data.duration_ms || state.videoDurationMs;
+          videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
+          videoCacheHint.textContent = "源视频已就绪：切换素材包或改坐标可直接重新导出，无需重传";
+          recalcViewportRect();
+          renderTimelineTable();
+          updateOverlayVisual();
+          updateRenderButtonLabel();
+        } else {
+          videoCacheHint.textContent = "本地预览可用（合成时将随任务上传源视频）";
+        }
+      } catch (err) {
+        if (seq !== state.videoUploadSeq || (err && err.name === "AbortError")) return;
         videoCacheHint.textContent = "本地预览可用（合成时将随任务上传源视频）";
+      } finally {
+        if (seq === state.videoUploadSeq) {
+          state.videoUploading = false;
+          state.videoUploadController = null;
+          state.videoUploadPromise = null;
+        }
       }
-    } catch (_err) {
-      videoCacheHint.textContent = "本地预览可用（合成时将随任务上传源视频）";
-    } finally {
-      state.videoUploading = false;
-    }
+    })();
+    state.videoUploadPromise = uploadTask;
+    await uploadTask;
   }
 
   sourceVideo.addEventListener("loadedmetadata", () => {
@@ -595,10 +669,12 @@
     const drawW = dims.boxW || dims.w;
     const drawH = dims.boxH || dims.h;
 
+    const topPx = y * scale;
     stickerBox.style.left = `${x * scale}px`;
-    stickerBox.style.top = `${y * scale}px`;
+    stickerBox.style.top = `${topPx}px`;
     stickerBox.style.width = `${Math.max(18, drawW * scale)}px`;
     stickerBox.style.height = `${Math.max(18, drawH * scale)}px`;
+    stickerBox.classList.toggle("hud-inside", topPx < 26);
     stickerHud.textContent = `X:${x} Y:${y} · ${dims.w}×${dims.h}px`;
 
     if (state.videoWidth > 0 && state.videoHeight > 0) {
@@ -609,8 +685,9 @@
   }
 
   function findActiveTimelineEntry(tMs) {
+    // Match backend overlap precedence: later-starting entry wins in overlapping ranges (B4-03).
     const resolved = getResolvedTimeline();
-    for (let i = 0; i < resolved.length; i++) {
+    for (let i = resolved.length - 1; i >= 0; i--) {
       const ev = resolved[i];
       const end = ev.computedEndMs == null ? Infinity : ev.computedEndMs;
       if (ev.startMs <= tMs && tMs < end) {
@@ -699,22 +776,34 @@
     const dyPx = (e.clientY - dragState.startClientY) / scale;
 
     if (dragState.type === "move") {
-      xInput.value = String(Math.round(dragState.startX + dxPx));
-      yInput.value = String(Math.round(dragState.startY + dyPx));
+      let nextX = Math.round(dragState.startX + dxPx);
+      let nextY = Math.round(dragState.startY + dyPx);
+      if (state.videoWidth > 0 && state.videoHeight > 0) {
+        const keepW = Math.min(dragState.startW, Math.max(16, Math.round(24 / scale)));
+        const keepH = Math.min(dragState.startH, Math.max(16, Math.round(24 / scale)));
+        nextX = Math.max(keepW - dragState.startW, Math.min(state.videoWidth - keepW, nextX));
+        nextY = Math.max(keepH - dragState.startH, Math.min(state.videoHeight - keepH, nextY));
+      }
+      xInput.value = String(nextX);
+      yInput.value = String(nextY);
     } else {
       const natW = Math.max(1, state.currentNaturalSize.width || 200);
       const natH = Math.max(1, state.currentNaturalSize.height || 200);
       const newW = Math.max(16, Math.round(dragState.startW + dxPx));
+      const newH = Math.max(16, Math.round(dragState.startH + dyPx));
       const mode = scaleMode.value;
       if (mode === "ratio") {
-        scaleRatio.value = Math.max(0.05, newW / natW).toFixed(2);
+        const relX = Math.abs(dxPx) / natW;
+        const relY = Math.abs(dyPx) / natH;
+        const nextRatio = relY > relX ? newH / natH : newW / natW;
+        scaleRatio.value = Math.max(0.05, nextRatio).toFixed(2);
       } else if (mode === "width") {
         targetWidth.value = String(newW);
       } else if (mode === "height") {
-        targetHeight.value = String(Math.max(16, Math.round((newW * natH) / natW)));
+        targetHeight.value = String(newH);
       } else {
         targetWidth.value = String(newW);
-        targetHeight.value = String(Math.max(16, Math.round(dragState.startH + dyPx)));
+        targetHeight.value = String(newH);
       }
     }
     updateOverlayBoxGeometry();
@@ -745,7 +834,19 @@
   for (const el of [xInput, yInput, scaleRatio, targetWidth, targetHeight]) {
     el.addEventListener("input", updateOverlayBoxGeometry);
   }
-  scaleMode.addEventListener("change", syncScaleInputs);
+  scaleMode.addEventListener("change", () => {
+    syncScaleInputs();
+    scaleMode.blur();
+  });
+
+  if (resetPosBtn) {
+    resetPosBtn.addEventListener("click", () => {
+      xInput.value = "40";
+      yInput.value = "40";
+      updateOverlayBoxGeometry();
+      resetPosBtn.blur();
+    });
+  }
 
   // === Spacebar Single-Key Timing & Editable Timeline ===
   function parseQueueText() {
@@ -872,26 +973,70 @@
       const tr = document.createElement("tr");
       tr.dataset.entryId = String(row.id);
 
-      const endText =
-        row.computedEndMs != null
-          ? `${formatSec(row.computedEndMs)}s${row.endMs == null ? "" : "*"}`
-          : "片尾";
+      const tdIdx = document.createElement("td");
+      tdIdx.textContent = String(idx + 1);
 
-      tr.innerHTML = `
-        <td>${idx + 1}</td>
-        <td><input type="number" step="0.05" min="0" value="${formatSec(row.startMs)}" class="row-start-input" /></td>
-        <td class="muted">${endText}</td>
-        <td><input type="text" value="${row.code.replace(/"/g, "&quot;")}" placeholder="（清屏留白）" class="row-code-input" /></td>
-        <td>
-          <button type="button" class="link-btn row-jump-btn">跳转</button>
-          <button type="button" class="link-btn btn-danger-text row-del-btn" style="margin-left:6px;">删</button>
-        </td>
-      `;
+      const tdStart = document.createElement("td");
+      const startInput = document.createElement("input");
+      startInput.type = "number";
+      startInput.step = "0.05";
+      startInput.min = "0";
+      startInput.className = "row-start-input";
+      startInput.value = formatSec(row.startMs);
+      tdStart.appendChild(startInput);
 
-      const startInput = tr.querySelector(".row-start-input");
-      const codeInput = tr.querySelector(".row-code-input");
-      const jumpBtn = tr.querySelector(".row-jump-btn");
-      const delBtn = tr.querySelector(".row-del-btn");
+      const tdEnd = document.createElement("td");
+      const endWrap = document.createElement("div");
+      endWrap.className = "end-cell";
+      const endInput = document.createElement("input");
+      endInput.type = "number";
+      endInput.step = "0.05";
+      endInput.min = "0";
+      endInput.className = "row-end-input";
+      endInput.value = row.endMs != null ? formatSec(row.endMs) : "";
+      endInput.placeholder = row.computedEndMs != null ? formatSec(row.computedEndMs) : "片尾";
+      endInput.title = row.endMs != null ? "固定结束时间（清空或点「自动」可恢复无缝衔接）" : "自动衔接至下一条（填秒数可固定结束时间）";
+      endWrap.appendChild(endInput);
+      if (row.endMs != null) {
+        const autoBtn = document.createElement("button");
+        autoBtn.type = "button";
+        autoBtn.className = "end-auto-tag";
+        autoBtn.textContent = "自动";
+        autoBtn.title = "解除固定结束时间，恢复自动衔接";
+        autoBtn.addEventListener("click", () => {
+          const target = state.timeline.find((e) => e.id === row.id);
+          if (target) {
+            target.endMs = null;
+            renderTimelineTable();
+            updateOverlayVisual();
+          }
+          autoBtn.blur();
+        });
+        endWrap.appendChild(autoBtn);
+      }
+      tdEnd.appendChild(endWrap);
+
+      const tdCode = document.createElement("td");
+      const codeInput = document.createElement("input");
+      codeInput.type = "text";
+      codeInput.className = "row-code-input";
+      codeInput.placeholder = "（清屏留白）";
+      codeInput.value = row.code;
+      tdCode.appendChild(codeInput);
+
+      const tdActions = document.createElement("td");
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "link-btn row-jump-btn";
+      jumpBtn.textContent = "跳转";
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "link-btn btn-danger-text row-del-btn";
+      delBtn.style.marginLeft = "6px";
+      delBtn.textContent = "删";
+      tdActions.append(jumpBtn, delBtn);
+
+      tr.append(tdIdx, tdStart, tdEnd, tdCode, tdActions);
 
       startInput.addEventListener("change", () => {
         const sec = parseFloat(startInput.value);
@@ -907,11 +1052,30 @@
         }
       });
 
+      endInput.addEventListener("change", () => {
+        const target = state.timeline.find((e) => e.id === row.id);
+        if (!target) return;
+        const raw = endInput.value.trim();
+        if (!raw) {
+          target.endMs = null;
+        } else {
+          const sec = parseFloat(raw);
+          if (!Number.isFinite(sec) || sec * 1000 <= target.startMs) {
+            renderTimelineTable();
+            return;
+          }
+          target.endMs = Math.round(sec * 1000);
+        }
+        renderTimelineTable();
+        updateOverlayVisual();
+      });
+
       codeInput.addEventListener("change", () => {
         const target = state.timeline.find((e) => e.id === row.id);
         if (target) {
           const val = codeInput.value.trim();
           target.code = isClearToken(val) ? "" : val;
+          codeInput.value = target.code;
           updateMissingCheck();
           updateOverlayVisual();
         }
@@ -950,7 +1114,24 @@
 
   function serializeTimelineAsLrc() {
     const resolved = getResolvedTimeline();
-    return resolved.map((ev) => `${formatLrcTag(ev.startMs)}${ev.code}`).join("\n") + "\n";
+    const totalDur =
+      state.videoDurationMs ||
+      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const lines = [];
+    for (let i = 0; i < resolved.length; i++) {
+      const ev = resolved[i];
+      lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
+      // Preserve explicit gaps & early endings from dual-timestamp entries by emitting a clear-screen tag (B4-06).
+      if (ev.code && ev.endMs != null) {
+        const next = resolved[i + 1];
+        const needsClearBeforeNext = next && ev.endMs < next.startMs;
+        const needsClearAtTail = !next && (totalDur == null || ev.endMs < totalDur);
+        if (needsClearBeforeNext || needsClearAtTail) {
+          lines.push(`${formatLrcTag(ev.endMs)}`);
+        }
+      }
+    }
+    return lines.join("\n") + (lines.length ? "\n" : "");
   }
 
   function serializeTimelineAsSrt() {
@@ -980,7 +1161,7 @@
     return lines.join("\n") + "\n";
   }
 
-  // Global keyboard shortcuts for Spacebar timing
+  // Global keyboard shortcuts for Spacebar timing (ignore hold-key repeats & file inputs, B4-01)
   window.addEventListener("keydown", (e) => {
     const active = document.activeElement;
     const isTyping =
@@ -988,26 +1169,32 @@
       (active.tagName === "TEXTAREA" ||
         active.tagName === "SELECT" ||
         (active.tagName === "INPUT" &&
-          !["checkbox", "range", "button", "submit"].includes((active.type || "").toLowerCase())));
+          !["checkbox", "range", "button", "submit", "file"].includes((active.type || "").toLowerCase())));
     if (isTyping) return;
     if (state.timelineMode !== "tap") return;
 
     if (e.code === "Space") {
       e.preventDefault();
+      if (e.repeat) return;
       stampNextCode();
     } else if (e.code === "KeyC" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
+      if (e.repeat) return;
       stampClearPoint();
     } else if (e.code === "Backspace" || ((e.ctrlKey || e.metaKey) && e.code === "KeyZ")) {
       e.preventDefault();
+      if (e.repeat) return;
       undoLastStamp();
     }
   });
 
   // === Tab & Button Events ===
   videoInput.addEventListener("change", () => {
-    if (videoInput.files && videoInput.files[0]) {
-      handleVideoSelected(videoInput.files[0]);
+    const f = videoInput.files && videoInput.files[0];
+    videoInput.blur();
+    if (f) {
+      videoInput.value = "";
+      handleVideoSelected(f);
     }
   });
 
@@ -1028,6 +1215,7 @@
 
   packSelect.addEventListener("change", async () => {
     state.selectedPack = packSelect.value;
+    packSelect.blur();
     await rebuildPreviewAssetMap();
     renderPackChips();
     updateMissingCheck();
@@ -1083,6 +1271,7 @@
 
   assetsInput.addEventListener("change", async () => {
     state.uploadedFiles = Array.from(assetsInput.files || []);
+    assetsInput.blur();
     if (state.uploadedFiles.length === 0) {
       assetsSummary.textContent = "未选择图片；提交时所有时间段将自动留空。";
     } else {
@@ -1168,15 +1357,15 @@
     saveTextDownload("timeline.srt", content);
   });
 
-  importFileToTableBtn.addEventListener("click", async () => {
+  async function loadTimelineFileIntoTable(file) {
     hideError();
-    const f = srtFileInput.files && srtFileInput.files[0];
-    if (!f) {
+    if (!file) {
       showError("请先选择一个 .srt / .lrc / .txt 时间轴文件。");
       return;
     }
     const fd = new FormData();
-    fd.append("srt", f);
+    fd.append("srt", file);
+    fd.append("preserve_clear_points", "1");
     if (state.videoDurationMs > 0) fd.append("default_end_ms", String(state.videoDurationMs));
     try {
       const resp = await fetch("/api/timeline/parse", { method: "POST", body: fd });
@@ -1188,21 +1377,41 @@
       state.timeline = (data.events || []).map((ev) => ({
         id: state.nextEntryId++,
         startMs: ev.start_ms,
-        endMs: ev.end_ms,
+        endMs: ev.explicit_end ? ev.end_ms : null,
         code: ev.code,
         fromQueue: false,
       }));
-      // Switch to editable view & update previews
+      state.queueCursor = 0;
+      updateTapHud();
       renderTimelineTable();
       updateMissingCheck();
       updateOverlayVisual();
       if (data.warnings && data.warnings.length > 0) {
         showWarnings([], data.warnings);
+      } else {
+        warningBox.classList.add("hidden");
       }
-      statusText.textContent = `已导入 ${state.timeline.length} 条时间轴记录，可直接微调或换包合成。`;
+      if (importedFileHint) {
+        importedFileHint.textContent = `已自动载入「${file.name}」（共 ${state.timeline.length} 条），下方时间表即为当前生效时间轴。`;
+      }
+      statusText.textContent = `已自动载入「${file.name}」（${state.timeline.length} 条），可直接微调或换包合成。`;
     } catch (err) {
       showError(`导入时间轴失败：${err.message}`);
     }
+  }
+
+  srtFileInput.addEventListener("change", async () => {
+    const f = srtFileInput.files && srtFileInput.files[0];
+    srtFileInput.blur();
+    if (!f) return;
+    state.lastSelectedTimelineFile = f;
+    srtFileInput.value = "";
+    await loadTimelineFileIntoTable(f);
+  });
+
+  importFileToTableBtn.addEventListener("click", async () => {
+    const f = (srtFileInput.files && srtFileInput.files[0]) || state.lastSelectedTimelineFile;
+    await loadTimelineFileIntoTable(f);
   });
 
   // === Render & One-Click Re-Export ===
@@ -1278,9 +1487,7 @@
       return;
     }
 
-    const useFileDirectly =
-      state.timelineMode === "file" && state.timeline.length === 0 && srtFileInput.files && srtFileInput.files[0];
-    if (!useFileDirectly && state.timeline.length === 0) {
+    if (state.timeline.length === 0) {
       showError("还没有时间轴内容：请先用空格打轴，或在「导入文件」里选择 .srt / .lrc 文件。");
       return;
     }
@@ -1290,41 +1497,64 @@
       return;
     }
 
-    const fd = new FormData();
-    if (state.videoSessionId) {
-      fd.append("video_id", state.videoSessionId);
-    } else {
-      fd.append("video", state.sourceFile);
-    }
-
-    if (useFileDirectly) {
-      fd.append("srt", srtFileInput.files[0]);
-    } else {
-      fd.append("srt_text", serializeTimelineForBackend());
-    }
-
-    if (state.assetSource === "pack") {
-      fd.append("pack_name", state.selectedPack);
-    } else {
-      for (const f of state.uploadedFiles) fd.append("assets", f);
-    }
-
-    fd.append("x", String(parseInt(xInput.value, 10) || 0));
-    fd.append("y", String(parseInt(yInput.value, 10) || 0));
-    fd.append("scale_mode", scaleMode.value);
-    fd.append("scale_ratio", scaleRatio.value || "1.0");
-    if (targetWidth.value) fd.append("target_width", targetWidth.value);
-    if (targetHeight.value) fd.append("target_height", targetHeight.value);
-
     renderBtn.disabled = true;
     previewBox.classList.add("hidden");
     previewVideo.removeAttribute("src");
-    statusText.textContent = state.videoSessionId ? "正在快速提交合成任务（免重传原视频）…" : "正在上传视频并创建任务…";
-    setProgress(2);
+
+    // Avoid duplicate full upload if background /api/videos caching is still running (B4-04).
+    if (state.videoUploading && state.videoUploadPromise) {
+      statusText.textContent = "正在等待源视频缓存就绪，随后自动开始合成…";
+      setProgress(1);
+      await state.videoUploadPromise;
+    }
+
+    const buildJobForm = (useCachedId) => {
+      const fd = new FormData();
+      if (useCachedId && state.videoSessionId) {
+        fd.append("video_id", state.videoSessionId);
+      } else {
+        fd.append("video", state.sourceFile);
+      }
+      fd.append("srt_text", serializeTimelineForBackend());
+      if (state.assetSource === "pack") {
+        fd.append("pack_name", state.selectedPack);
+      } else {
+        for (const f of state.uploadedFiles) fd.append("assets", f);
+      }
+      fd.append("x", String(parseInt(xInput.value, 10) || 0));
+      fd.append("y", String(parseInt(yInput.value, 10) || 0));
+      fd.append("scale_mode", scaleMode.value);
+      fd.append("scale_ratio", scaleRatio.value || "1.0");
+      if (targetWidth.value) fd.append("target_width", targetWidth.value);
+      if (targetHeight.value) fd.append("target_height", targetHeight.value);
+      return fd;
+    };
+
+    const submitOnce = async (useCachedId) => {
+      statusText.textContent =
+        useCachedId && state.videoSessionId
+          ? "正在快速提交合成任务（免重传原视频）…"
+          : "正在上传视频并创建任务…";
+      setProgress(2);
+      const resp = await fetch("/api/jobs", { method: "POST", body: buildJobForm(useCachedId) });
+      const data = await safeReadJson(resp);
+      return { resp, data };
+    };
 
     try {
-      const resp = await fetch("/api/jobs", { method: "POST", body: fd });
-      const data = await safeReadJson(resp);
+      let { resp, data } = await submitOnce(Boolean(state.videoSessionId));
+      // Transparently fall back to re-uploading sourceFile if server video session expired (B4-04).
+      if (
+        !resp.ok &&
+        data &&
+        data.error_code === "video_session_expired" &&
+        state.sourceFile
+      ) {
+        state.videoSessionId = null;
+        videoCacheHint.textContent = "原视频缓存已过期，正在自动重新上传…";
+        ({ resp, data } = await submitOnce(false));
+      }
+
       if (!resp.ok) {
         renderBtn.disabled = false;
         statusText.textContent = "提交未通过检查";

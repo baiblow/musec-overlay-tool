@@ -15,6 +15,9 @@
       </div>
       <div class="topbar-right">
         <div id="healthBadge" class="badge badge-pending">正在检查本地环境…</div>
+        <button id="shutdownBtn" type="button" class="btn-ghost btn-sm btn-danger-text hidden" title="关闭后台本地服务并退出程序">
+          退出本地服务
+        </button>
       </div>
     </header>
 
@@ -78,7 +81,10 @@
         <section class="card">
           <div class="card-head">
             <h2>2. 排版参数（与上方拖拽实时同步，左上角对齐）</h2>
-            <span id="normCoordHint" class="hint">像素原点在视频左上角</span>
+            <div class="inline-actions">
+              <span id="normCoordHint" class="hint">像素原点在视频左上角</span>
+              <button id="resetPosBtn" type="button" class="btn-ghost btn-xs">复位坐标</button>
+            </div>
           </div>
           <div class="layout-grid">
             <div class="field">
@@ -254,15 +260,15 @@
             </div>
           </div>
 
-          <!-- 模式 B：直接上传已有 .srt / .lrc 文件 -->
+          <!-- 模式 B：直接上传已有 .srt / .lrc 文件（选中后自动解析进下方表格，DEC-1） -->
           <div id="filePanel" class="hidden">
             <div class="field">
               <label for="srtFileInput">上传已有时间轴（.srt 双时间戳 / .lrc / .txt 单时间戳）</label>
               <input id="srtFileInput" type="file" accept=".srt,.lrc,.txt,text/plain" />
-              <small class="hint">选中后既可以直接合成，也可以点下面按钮导入到表格里微调。</small>
+              <small id="importedFileHint" class="hint">选中文件后将自动解析并载入下方时间表，预览、缺图检查与最终合成始终保持一致。</small>
             </div>
             <div class="inline-actions">
-              <button id="importFileToTableBtn" type="button" class="btn-secondary btn-sm">导入到下方时间表微调</button>
+              <button id="importFileToTableBtn" type="button" class="btn-secondary btn-sm">重新载入当前文件</button>
             </div>
           </div>
 
@@ -281,11 +287,11 @@
               <table class="timeline-table">
                 <thead>
                   <tr>
-                    <th style="width: 34px;">#</th>
-                    <th style="width: 96px;">开始(秒)</th>
-                    <th style="width: 86px;">结束</th>
+                    <th style="width: 30px;">#</th>
+                    <th style="width: 82px;">开始(秒)</th>
+                    <th style="width: 118px;">结束(秒)</th>
                     <th>编码（留空=清屏）</th>
-                    <th style="width: 72px;">操作</th>
+                    <th style="width: 68px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="timelineBody">

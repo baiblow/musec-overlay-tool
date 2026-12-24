@@ -43,6 +43,13 @@ body {
   margin-bottom: 14px;
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 h1 {
   margin: 0;
   font-size: 21px;
@@ -258,6 +265,11 @@ textarea {
   border-radius: 4px;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.sticker-box.hud-inside .sticker-hud {
+  top: 4px;
+  left: 4px;
 }
 
 .resize-handle {
@@ -606,6 +618,26 @@ button:disabled {
   padding: 3px 5px;
   font-size: 12.5px;
   border-radius: 5px;
+}
+
+.end-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.end-cell input {
+  width: 70px;
+}
+
+.end-auto-tag {
+  font-size: 11px;
+  color: var(--primary);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
 .empty-row {
