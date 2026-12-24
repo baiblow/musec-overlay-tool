@@ -42,6 +42,6 @@ build_portable.py[OV7S]: F:通过PyInstaller打包Windows无黑框独立便携�
 使用说明.txt[SU2T]: F:向用户说明packs目录下每个子文件夹对应一套独立素材包的放置与刷新用法 | R:code:app/packs.py | A:- | S:打包时随packs/一并分发给终端用户
 
 ===/<repository>/web/===
-app.js[AU8L]: F:实现前端单页工作台交互状态机，涵盖视频会话预缓存、画布像素映射拖拽缩放、素材包换肤校验、空格打轴编辑、受控关服及任务轮询保存 | R:code:web/index.html,code:app/main.py,code:run.py | A:- | S:tap快捷键过滤e.repeat防连发且选文件与下拉框后主动blur；导入时间轴自动经preserve_clear_points=1载入表格并重置游标，导出LRC自动补清屏行保间隙，表格用纯DOM构建且支持编辑/解锁结束时间；重叠预览逆序匹配与后端一致；切换视频立即清旧尺寸并用seq+AbortController防竞态，上传中复用Promise，会话过期自动重传；缩放支持纵向拖动、拖拽保底留边、预览带?v=revision击穿缓存；按can_shutdown控制退出按钮
+app.js[AU8L]: F:实现前端单页工作台交互状态机，涵盖视频会话预缓存、画布像素映射拖拽缩放、素材包换肤校验、空格打轴编辑、受控关服及任务轮询保存 | R:code:web/index.html,code:app/main.py,code:run.py | A:- | S:tap快捷键过滤e.repeat防连发，Space前自动blur普通按钮，选文件与下拉框后主动blur；导入自动经preserve_clear_points=1载入表并重置游标，导出LRC补清屏行保间隙，纯DOM表格支持编辑/解锁结束时间且非法值回滚报错；重叠预览逆序匹配；切视频清旧尺寸并用seq+AbortController防竞态，等待上传后复核seq防中途切视频，会话过期自动重传；缩放支持纵向拖动、拖拽留边、预览带?v=revision；按can_shutdown控制退出按钮
 index.html[EU7M]: F:定义单页原生工作台HTML结构，承载源视频拖拽舞台、自定义播控条、排版参数复位、素材包换肤、空格打轴可编辑表、关服按钮及成品预览 | R:code:web/style.css,code:web/app.js | A:- | S:源视频不挂原生controls改用自定义播控条防抢占空格打轴；顶栏预置隐藏shutdownBtn仅浏览器模式展示；导入文件后自动载入下方时间表，支持编辑固定结束时间；经/static加载静态资源
 style.css[EU5L]: F:定义原生工作台双栏响应式布局、顶栏操作组、视频舞台叠层、可拖拽贴图框、空格打轴面板及可编辑时间表样式 | R:code:web/index.html | A:- | S:video-stage内视频固定object-fit:contain且贴图固定object-position:left top以与后端左上角对齐契约一致；overlay-viewport设pointer-events:none而sticker-box启用auto与touch-action:none；近顶时通过.hud-inside将坐标牌翻入框内防裁切

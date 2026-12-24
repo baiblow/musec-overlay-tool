@@ -1057,13 +1057,16 @@
         if (!target) return;
         const raw = endInput.value.trim();
         if (!raw) {
+          hideError();
           target.endMs = null;
         } else {
           const sec = parseFloat(raw);
           if (!Number.isFinite(sec) || sec * 1000 <= target.startMs) {
+            showError("结束时间必须大于开始时间，已恢复原值。");
             renderTimelineTable();
             return;
           }
+          hideError();
           target.endMs = Math.round(sec * 1000);
         }
         renderTimelineTable();
@@ -1175,6 +1178,9 @@
 
     if (e.code === "Space") {
       e.preventDefault();
+      if (active && active.tagName === "BUTTON") {
+        active.blur();
+      }
       if (e.repeat) return;
       stampNextCode();
     } else if (e.code === "KeyC" && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1502,10 +1508,16 @@
     previewVideo.removeAttribute("src");
 
     // Avoid duplicate full upload if background /api/videos caching is still running (B4-04).
+    const submitUploadSeq = state.videoUploadSeq;
     if (state.videoUploading && state.videoUploadPromise) {
       statusText.textContent = "正在等待源视频缓存就绪，随后自动开始合成…";
       setProgress(1);
       await state.videoUploadPromise;
+      if (submitUploadSeq !== state.videoUploadSeq) {
+        renderBtn.disabled = false;
+        statusText.textContent = "检测到源视频已切换，已取消上次提交，请确认新视频后重新点击合成。";
+        return;
+      }
     }
 
     const buildJobForm = (useCachedId) => {

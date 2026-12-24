@@ -43,6 +43,9 @@ def test_b4_frontend_assets_served_and_contracts_present(tmp_path: Path) -> None
     assert "FFMPEG_SOURCE_LABELS" in js
     assert '"/api/shutdown"' in js
     assert "tr.innerHTML =" not in js
+    assert "submitUploadSeq !== state.videoUploadSeq" in js
+    assert 'active.tagName === "BUTTON"' in js
+    assert "结束时间必须大于开始时间" in js
 
     # If node is available on the host, run strict JS syntax check
     node = shutil.which("node")
