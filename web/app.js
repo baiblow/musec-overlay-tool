@@ -1,6 +1,8 @@
 (() => {
   // === DOM References ===
   const healthBadge = document.getElementById("healthBadge");
+  const themeToggleBtn = document.getElementById("themeToggleBtn");
+  const themeToggleText = document.getElementById("themeToggleText");
   const shutdownBtn = document.getElementById("shutdownBtn");
   const videoInput = document.getElementById("videoInput");
   const videoMetaBadge = document.getElementById("videoMetaBadge");
@@ -313,7 +315,9 @@
       const resp = await fetch("/api/packs");
       const data = await safeReadJson(resp);
       state.packs = Array.isArray(data.packs) ? data.packs : [];
-      packsDirHint.textContent = `素材包位置：${data.packs_dir || "packs/"}（把素材文件夹拖进去点刷新即可）`;
+      const dirText = data.packs_dir || "packs/";
+      packsDirHint.textContent = `素材包目录：${dirText}`;
+      packsDirHint.title = `${dirText}（把素材文件夹拖进去点刷新即可）`;
 
       packSelect.innerHTML = "";
       if (state.packs.length === 0) {
@@ -353,14 +357,42 @@
     packCodesBox.innerHTML = "";
     const pack = state.packs.find((p) => p.name === state.selectedPack);
     if (!pack || !pack.codes || pack.codes.length === 0) {
-      packCodesBox.innerHTML = `<span class="hint">当前素材包为空</span>`;
+      const empty = document.createElement("span");
+      empty.className = "hint";
+      empty.textContent = "当前素材包为空";
+      packCodesBox.appendChild(empty);
       return;
     }
     for (const code of pack.codes) {
-      const chip = document.createElement("span");
-      chip.className = "code-pill";
-      chip.textContent = `${code} (${pack.code_to_filename[code] || ""})`;
-      packCodesBox.appendChild(chip);
+      const filename = pack.code_to_filename[code] || "";
+      const assetMeta = state.previewAssetMap.get(normCode(code));
+      const tile = document.createElement("div");
+      tile.className = "asset-tile";
+      tile.title = filename ? `${code} (${filename})` : code;
+
+      const thumbBox = document.createElement("div");
+      thumbBox.className = "asset-thumb-box";
+      if (assetMeta && assetMeta.url) {
+        const img = document.createElement("img");
+        img.src = assetMeta.url;
+        img.alt = code;
+        img.loading = "lazy";
+        thumbBox.appendChild(img);
+      }
+
+      if (filename.toLowerCase().endsWith(".gif")) {
+        const gifTag = document.createElement("span");
+        gifTag.className = "asset-gif-tag";
+        gifTag.textContent = "GIF";
+        tile.appendChild(gifTag);
+      }
+
+      const label = document.createElement("span");
+      label.className = "asset-tile-code";
+      label.textContent = code;
+
+      tile.append(thumbBox, label);
+      packCodesBox.appendChild(tile);
     }
   }
 
@@ -1601,6 +1633,51 @@
       return;
     }
     downloadLink.click();
+  });
+
+  // === Theme Toggle & Monitor Drag-and-Drop ===
+  function applyTheme(theme) {
+    const isLight = theme === "light";
+    if (isLight) {
+      document.documentElement.setAttribute("data-theme", "light");
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+    if (themeToggleText) {
+      themeToggleText.textContent = isLight ? "深色" : "浅色";
+    }
+    try {
+      localStorage.setItem("musec_ui_theme", isLight ? "light" : "dark");
+    } catch (_err) {}
+  }
+
+  if (themeToggleBtn) {
+    let savedTheme = "dark";
+    try {
+      savedTheme = localStorage.getItem("musec_ui_theme") || "dark";
+    } catch (_err) {}
+    applyTheme(savedTheme);
+    themeToggleBtn.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      themeToggleBtn.blur();
+    });
+  }
+
+  videoStage.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    videoStage.classList.add("drag-over");
+  });
+  videoStage.addEventListener("dragleave", () => {
+    videoStage.classList.remove("drag-over");
+  });
+  videoStage.addEventListener("drop", (e) => {
+    e.preventDefault();
+    videoStage.classList.remove("drag-over");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file && (!file.type || file.type.startsWith("video/"))) {
+      handleVideoSelected(file);
+    }
   });
 
   // === Boot ===

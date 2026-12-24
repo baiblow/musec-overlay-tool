@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-24T14:54:57Z",
-  "updated_at": "2026-12-24T15:54:11Z",
+  "updated_at": "2026-12-24T15:58:56Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "88ea26d7fbea8b1e1d36f95ee55f26385dfc56122b16e99be7b65f0fce578b3e",
-      "size": 13342,
-      "normalized_sha256": "88ea26d7fbea8b1e1d36f95ee55f26385dfc56122b16e99be7b65f0fce578b3e"
+      "sha256": "19b98ad16d488e39b9d59d05b682f6eadb84e55aab774420eed5f7563f937938",
+      "size": 13522,
+      "normalized_sha256": "19b98ad16d488e39b9d59d05b682f6eadb84e55aab774420eed5f7563f937938"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -278,21 +278,21 @@
     },
     "web/app.js": {
       "role": "index",
-      "sha256": "46754ba6b0f4be8e54dbf6ed6ac35bb0204ff2d8db3fba1db7cab2b4d510833d",
-      "size": 59903,
-      "normalized_sha256": "46754ba6b0f4be8e54dbf6ed6ac35bb0204ff2d8db3fba1db7cab2b4d510833d"
+      "sha256": "b7f62106b9a38b69f2a161957751934de8164a2afe1d743eb032a674e4be6b90",
+      "size": 62478,
+      "normalized_sha256": "b7f62106b9a38b69f2a161957751934de8164a2afe1d743eb032a674e4be6b90"
     },
     "web/index.html": {
       "role": "index",
-      "sha256": "f3f6e8598716edb840ce435f648f74ca207c044d21be4e5783ce448db1e710fa",
-      "size": 15440,
-      "normalized_sha256": "f3f6e8598716edb840ce435f648f74ca207c044d21be4e5783ce448db1e710fa"
+      "sha256": "45a050848827857b31ae7a46c056bfc1f7a10a2d1a4218b483cf074542140603",
+      "size": 17589,
+      "normalized_sha256": "45a050848827857b31ae7a46c056bfc1f7a10a2d1a4218b483cf074542140603"
     },
     "web/style.css": {
       "role": "index",
-      "sha256": "896a7ea94120ca4f3ce77cb1462915cab96bbf310aa5a0dc4830d8eab4d8f2a3",
-      "size": 11567,
-      "normalized_sha256": "896a7ea94120ca4f3ce77cb1462915cab96bbf310aa5a0dc4830d8eab4d8f2a3"
+      "sha256": "3bfd99057931af53111e759babbb5d9823de9ce1afc4b8c228a7fd237ab3720f",
+      "size": 21487,
+      "normalized_sha256": "3bfd99057931af53111e759babbb5d9823de9ce1afc4b8c228a7fd237ab3720f"
     }
   },
   "managed_scope": {
