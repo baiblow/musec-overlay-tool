@@ -18,6 +18,7 @@ from collections import deque
 from collections.abc import Callable
 from fractions import Fraction
 import json
+import math
 from pathlib import Path
 import subprocess
 import threading
@@ -30,6 +31,8 @@ ProgressCallback = Callable[[int, str], None]
 
 # Audio codecs safe to stream-copy directly into browser-compatible MP4 containers.
 _MP4_COPY_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3"})
+_MAX_REASONABLE_FPS = Fraction(240, 1)
+_DEFAULT_FALLBACK_FPS = Fraction(30, 1)
 
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen] = set()
@@ -61,6 +64,16 @@ def _parse_fraction(value: str | None) -> Fraction | None:
         frac = Fraction(value)
         return frac if frac > 0 else None
     except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _parse_optional_float(value: object) -> float | None:
+    if value in (None, "", "N/A"):
+        return None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
         return None
 
 
@@ -123,36 +136,68 @@ def probe_video(video_path: Path) -> VideoInfo:
 
     avg_fps = _parse_fraction(video_stream.get("avg_frame_rate"))
     r_fps = _parse_fraction(video_stream.get("r_frame_rate"))
+    valid_avg = avg_fps if (avg_fps and avg_fps <= _MAX_REASONABLE_FPS) else None
+    valid_r = r_fps if (r_fps and r_fps <= _MAX_REASONABLE_FPS) else None
 
     is_vfr = False
-    if avg_fps and r_fps:
-        diff_ratio = abs(avg_fps - r_fps) / max(avg_fps, r_fps)
+    fps: Fraction | None
+    if valid_avg and valid_r:
+        diff_ratio = abs(valid_avg - valid_r) / max(valid_avg, valid_r)
         if diff_ratio > Fraction(1, 100):
             is_vfr = True
-        fps = avg_fps if avg_fps <= Fraction(240, 1) else r_fps
+        fps = valid_avg
+    elif valid_avg:
+        fps = valid_avg
+        if r_fps is not None:
+            is_vfr = True
+    elif valid_r:
+        fps = valid_r
+        if avg_fps is not None:
+            is_vfr = True
     else:
-        fps = avg_fps or r_fps or Fraction(30, 1)
+        fps = None
+        is_vfr = True
+
+    fmt_start = _parse_optional_float(fmt.get("start_time"))
+    v_start = _parse_optional_float(video_stream.get("start_time"))
+    a_start = _parse_optional_float(audio_stream.get("start_time")) if audio_stream else None
+    base_start = fmt_start if fmt_start is not None else a_start
+    video_start_offset_sec = (
+        max(0.0, v_start - base_start) if (v_start is not None and base_start is not None) else 0.0
+    )
+
+    v_stream_dur = _parse_optional_float(video_stream.get("duration"))
+    fmt_dur = _parse_optional_float(fmt.get("duration"))
+    a_stream_dur = _parse_optional_float(audio_stream.get("duration")) if audio_stream else None
 
     duration_sec: float | None = None
-    for candidate in (video_stream.get("duration"), fmt.get("duration")):
-        if candidate not in (None, "N/A"):
-            try:
-                parsed = float(candidate)
-                if parsed > 0:
-                    duration_sec = parsed
-                    break
-            except (TypeError, ValueError):
-                continue
+    if v_stream_dur is not None and v_stream_dur > 0:
+        duration_sec = v_stream_dur
+    elif fmt_dur is not None and fmt_dur > 0:
+        # When video stream lacks per-stream duration (e.g. MKV) and starts later than audio/container,
+        # subtract the relative start offset so we estimate actual video duration instead of end PTS.
+        adjusted = fmt_dur - video_start_offset_sec if video_start_offset_sec > 0.005 else fmt_dur
+        duration_sec = adjusted if adjusted > 0 else fmt_dur
+
+    nb_frames_raw = video_stream.get("nb_frames")
+    nb_frames = int(nb_frames_raw) if (nb_frames_raw and str(nb_frames_raw).isdigit() and int(nb_frames_raw) > 0) else None
+
+    if fps is None:
+        if nb_frames is not None and duration_sec is not None and duration_sec > 0:
+            est = Fraction(nb_frames / duration_sec).limit_denominator(1001)
+            fps = est if (est > 0 and est <= _MAX_REASONABLE_FPS) else _DEFAULT_FALLBACK_FPS
+        else:
+            fps = _DEFAULT_FALLBACK_FPS
 
     if duration_sec is None:
-        nb_frames = video_stream.get("nb_frames")
-        if nb_frames and str(nb_frames).isdigit() and int(nb_frames) > 0:
-            duration_sec = int(nb_frames) / float(fps)
+        if nb_frames is not None:
+            duration_sec = nb_frames / float(fps)
         else:
             raise ValueError("无法识别源视频总时长，请尝试先转为常规 MP4 格式。")
 
     duration_ms = max(1, round(duration_sec * 1000))
     total_frames = max(1, int(round(Fraction(duration_ms, 1000) * fps)))
+    audio_duration_ms = max(1, round(a_stream_dur * 1000)) if (a_stream_dur is not None and a_stream_dur > 0) else None
 
     return VideoInfo(
         width=display_w,
@@ -164,6 +209,8 @@ def probe_video(video_path: Path) -> VideoInfo:
         audio_codec=str(audio_stream.get("codec_name")) if audio_stream else None,
         is_vfr=is_vfr,
         rotation=rotation,
+        video_start_offset_sec=video_start_offset_sec,
+        audio_duration_ms=audio_duration_ms,
     )
 
 
@@ -241,8 +288,16 @@ def render_overlay_video(
             f"检测到源视频为可变帧率（VFR），已自动按平均帧率（约 {float(fps):.2f} fps）对齐画面节奏。"
         )
 
+    has_pts_offset = video_info.video_start_offset_sec > 0.005
+    if has_pts_offset:
+        warnings.append(
+            f"检测到源视频画面起点晚于容器/音频起点约 {video_info.video_start_offset_sec:.2f} 秒，已自动归零对齐贴图与音画节奏。"
+        )
+
     # Build a single-overlay filtergraph (Constitution C1).
     base_filters: list[str] = []
+    if has_pts_offset:
+        base_filters.append("setpts=PTS-STARTPTS")
     if video_info.is_vfr:
         base_filters.append(f"fps={fps_str}")
     if video_info.width % 2 != 0 or video_info.height % 2 != 0:
@@ -253,9 +308,20 @@ def render_overlay_video(
     else:
         base_chain = "[0:v][1:v]"
 
-    filter_complex = (
-        f"{base_chain}overlay=x={layout.x}:y={layout.y}:eof_action=pass,format=yuv420p[vout]"
-    )
+    filter_parts = [
+        f"{base_chain}overlay=x={layout.x}:y={layout.y}:eof_action=repeat,format=yuv420p[vout]"
+    ]
+    filter_audio = video_info.has_audio and has_pts_offset
+    if filter_audio:
+        offset_ms = int(round(video_info.video_start_offset_sec * 1000))
+        if video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50:
+            filter_parts.append(
+                f"[0:a:0]atrim=start={video_info.video_start_offset_sec:.6f},asetpts=PTS-STARTPTS[aout]"
+            )
+        else:
+            filter_parts.append("[0:a:0]asetpts=PTS-STARTPTS[aout]")
+
+    filter_complex = ";".join(filter_parts)
 
     cmd: list[str] = [
         str(ffmpeg.path),
@@ -281,14 +347,26 @@ def render_overlay_video(
         "[vout]",
     ]
 
+    use_shortest = False
     if video_info.has_audio:
-        codec = (video_info.audio_codec or "").lower()
-        cmd.extend(["-map", "0:a:0?"])
-        if codec in _MP4_COPY_SAFE_AUDIO_CODECS:
-            cmd.extend(["-c:a", "copy"])
+        if filter_audio:
+            cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
         else:
-            cmd.extend(["-c:a", "aac", "-b:a", "192k"])
-            warnings.append(f"源视频音轨格式（{codec or '未知'}）不适合直接装入 MP4，已自动转为 AAC 音频。")
+            codec = (video_info.audio_codec or "").lower()
+            cmd.extend(["-map", "0:a:0?"])
+            if codec in _MP4_COPY_SAFE_AUDIO_CODECS:
+                cmd.extend(["-c:a", "copy"])
+            else:
+                cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+                warnings.append(f"源视频音轨格式（{codec or '未知'}）不适合直接装入 MP4，已自动转为 AAC 音频。")
+        # Avoid cutting the video early if the audio track is significantly shorter than the video,
+        # while always trimming longer/unknown-duration audio tracks to match video length (C4.4).
+        audio_meaningfully_shorter = (
+            video_info.audio_duration_ms is not None
+            and not has_pts_offset
+            and (video_info.audio_duration_ms + 50) < video_info.duration_ms
+        )
+        use_shortest = not audio_meaningfully_shorter
     else:
         cmd.append("-an")
 
@@ -304,9 +382,11 @@ def render_overlay_video(
             "yuv420p",
             "-movflags",
             "+faststart",
-            str(output_path),
         ]
     )
+    if use_shortest:
+        cmd.append("-shortest")
+    cmd.append(str(output_path))
 
     stderr_lines: deque[str] = deque(maxlen=80)
     proc = subprocess.Popen(
@@ -347,6 +427,8 @@ def render_overlay_video(
     num_events = len(sorted_events)
     last_reported = -1
     broken_pipe = False
+    last_frame_is_empty = True
+    last_active_end_ms: int | None = None
 
     try:
         try:
@@ -357,6 +439,7 @@ def render_overlay_video(
                     seg_idx += 1
 
                 frame_bytes = empty_frame
+                active_end_ms: int | None = None
                 if seg_idx < num_events:
                     seg = sorted_events[seg_idx]
                     if seg.start_ms <= t_ms < seg.end_ms:
@@ -369,6 +452,10 @@ def render_overlay_video(
                                 elapsed_ms=elapsed_ms,
                                 cumulative_durations=cumulative_map.get(norm_code),
                             )
+                            active_end_ms = seg.end_ms
+
+                last_frame_is_empty = frame_bytes is empty_frame
+                last_active_end_ms = active_end_ms
 
                 try:
                     proc.stdin.write(frame_bytes)
@@ -381,6 +468,20 @@ def render_overlay_video(
                     if pct >= last_reported + 2 or frame_idx + 1 == total_frames:
                         last_reported = pct
                         on_progress(pct, f"正在合成视频帧（{frame_idx + 1}/{total_frames}）")
+
+            # With eof_action=repeat, stickers extending to duration_ms stay held cleanly on any extra
+            # tail frames; if the final visible sticker ended strictly before duration_ms, append one
+            # transparent frame so extra video frames don't keep a stale overlay.
+            if (
+                not broken_pipe
+                and not last_frame_is_empty
+                and last_active_end_ms is not None
+                and last_active_end_ms < video_info.duration_ms
+            ):
+                try:
+                    proc.stdin.write(empty_frame)
+                except BrokenPipeError:
+                    broken_pipe = True
         finally:
             try:
                 proc.stdin.flush()

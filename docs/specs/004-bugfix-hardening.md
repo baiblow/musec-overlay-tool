@@ -1,6 +1,6 @@
 # Spec 004: 全量 Bug 修复与稳定性加固（第 1 轮，Batch 1–6）
 
-- **状态**: In Progress（当前执行 Batch 1）
+- **状态**: In Progress（已完成 Batch 1–2，待执行 Batch 3–6）
 - **关联红线**: C0, C1, C2, C3, C4, C5, C6
 - **来源任务单**: `../plan/musec-bug-1-01-*.md` ~ `../plan/musec-bug-1-06-*.md`
 
@@ -25,7 +25,7 @@
 
 ## 4. 验收标准（Acceptance Criteria）
 - [x] **AC-B1（Batch 1 底层契约）**：`NaN`/`Inf` 缩放比例被拦截；6 种清屏词均正确截断且不报缺图；`[100:00.000]A1` 正常解析；`default_end_ms=None` 时末尾清屏行截断前序双时间戳；假图片/损坏图片与 `CON.pack` 被拒收；同名包新传 `PNG` 自动替换旧 `GIF` 且 `revision` 变化；核心模块零 FastAPI 导入。
-- [ ] **AC-B2（Batch 2 渲染与任务）**：WebM 1000fps 护栏、1s 视频+3s 音频 `-shortest` 对齐、非零相对 PTS 音画同步、尾帧不闪断、超 TTL 活跃会话防误删、`get_job()` 快照隔离。
+- [x] **AC-B2（Batch 2 渲染与任务）**：WebM 1000fps 护栏、1s 视频+3s 音频 `-shortest` 对齐、非零相对 PTS 音画同步、尾帧不闪断、超 TTL 活跃会话防误删、`get_job()` 快照隔离。
 - [ ] **AC-B3（Batch 3 HTTP 接口）**：`/api/timeline/parse` 可选保留清屏点、`/api/packs` 透出 `revision` + 预览 `no-cache`、`/api/jobs` 过期标识与 `NaN` 拦截、受控 `/api/shutdown`。
 - [ ] **AC-B4（Batch 4 前端工作台）**：防长按连发与焦点滞留、DEC-1 自动载入、重叠逆序预览、切视频去竞态与清旧尺寸、高度/比例竖向缩放、导出 `.lrc` 保留清屏、安全 DOM、缓存击穿、拖拽防出界与真 FFmpeg 来源。
 - [ ] **AC-B5（Batch 5 启动器与打包）**：桌面失败回退不误杀服务、Windows `Ctrl+C` 可中断、DEC-3 浏览器模式退出通道。

@@ -81,6 +81,8 @@ class VideoInfo:
     audio_codec: str | None = None
     is_vfr: bool = False
     rotation: int = 0
+    video_start_offset_sec: float = 0.0
+    audio_duration_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -143,3 +145,5 @@ class JobRecord:
     missing_codes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    video_id: str | None = None
+    video_path: Path | None = None

@@ -7,6 +7,7 @@ actions can submit and monitor render tasks without HTTP upload overhead.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 import shutil
 from threading import Lock
@@ -79,6 +80,19 @@ class JobManager:
             return None
         return session
 
+    def touch_video_session(self, video_id: str) -> VideoSession | None:
+        """Refresh a cached video session timestamp so active reuse does not expire mid-flight."""
+        with self._lock:
+            session = self._videos.get(video_id)
+            if session is None:
+                return None
+            if not session.path.is_file():
+                self._videos.pop(video_id, None)
+                return None
+            refreshed = replace(session, created_at=time.time())
+            self._videos[video_id] = refreshed
+            return refreshed
+
     def _update(self, job_id: str, **fields) -> None:
         with self._lock:
             record = self._jobs.get(job_id)
@@ -98,10 +112,10 @@ class JobManager:
         layout: LayoutConfig,
         cleanup_video_after: bool = True,
         cleanup_assets_after: bool = True,
+        video_id: str | None = None,
     ) -> JobRecord:
         """Register and asynchronously execute a render task."""
         layout.validate()
-        self.cleanup_expired_jobs(max_age_seconds=3600)
 
         record = JobRecord(
             job_id=job_id,
@@ -109,10 +123,25 @@ class JobManager:
             status="queued",
             progress=0,
             message="已加入队列，准备开始合成…",
+            video_id=video_id,
+            video_path=video_path,
         )
+        now = time.time()
+        resolved_video = video_path.resolve()
         with self._lock:
             self._jobs[job_id] = record
-            self._created_at[job_id] = time.time()
+            self._created_at[job_id] = now
+            # Protect and renew any reused video session BEFORE running expiration cleanup (B2-05).
+            if video_id and video_id in self._videos:
+                self._videos[video_id] = replace(self._videos[video_id], created_at=now)
+            else:
+                for vid, sess in list(self._videos.items()):
+                    if sess.path.resolve() == resolved_video:
+                        self._videos[vid] = replace(sess, created_at=now)
+                        record.video_id = vid
+                        break
+
+        self.cleanup_expired_jobs(max_age_seconds=3600)
 
         self._executor.submit(
             self._run_job,
@@ -125,7 +154,7 @@ class JobManager:
             cleanup_video_after,
             cleanup_assets_after,
         )
-        return record
+        return self._snapshot_record(record)
 
     def _run_job(
         self,
@@ -200,10 +229,27 @@ class JobManager:
             if cleanup_assets_after and assets_dir.is_dir():
                 shutil.rmtree(assets_dir, ignore_errors=True)
 
+    @staticmethod
+    def _snapshot_record(record: JobRecord) -> JobRecord:
+        return JobRecord(
+            job_id=record.job_id,
+            work_dir=record.work_dir,
+            status=record.status,
+            progress=record.progress,
+            message=record.message,
+            output_path=record.output_path,
+            missing_codes=list(record.missing_codes),
+            warnings=list(record.warnings),
+            error=record.error,
+            video_id=record.video_id,
+            video_path=record.video_path,
+        )
+
     def get_job(self, job_id: str) -> JobRecord | None:
-        """Look up a job record by ID."""
+        """Return an isolated point-in-time snapshot of a job record by ID."""
         with self._lock:
-            return self._jobs.get(job_id)
+            record = self._jobs.get(job_id)
+            return self._snapshot_record(record) if record is not None else None
 
     def cleanup_expired_jobs(self, max_age_seconds: int = 3600) -> int:
         """Delete stale temporary job directories and expired cached videos."""
@@ -211,12 +257,18 @@ class JobManager:
         removed = 0
 
         active_dirs: set[Path] = set()
+        active_video_ids: set[str] = set()
+        active_video_dirs: set[Path] = set()
         expired_ids: list[str] = []
         expired_video_ids: list[str] = []
         with self._lock:
             for jid, rec in self._jobs.items():
                 if rec.status in ("queued", "running"):
                     active_dirs.add(rec.work_dir.resolve())
+                    if rec.video_id:
+                        active_video_ids.add(rec.video_id)
+                    if rec.video_path is not None:
+                        active_video_dirs.add(rec.video_path.parent.resolve())
                 else:
                     created = self._created_at.get(jid, now)
                     if now - created > max_age_seconds:
@@ -228,9 +280,12 @@ class JobManager:
                     shutil.rmtree(rec.work_dir, ignore_errors=True)
                     removed += 1
 
-            # Keep cached session videos for at least 2x max_age_seconds so users can re-export freely.
+            # Keep cached session videos for at least 2x max_age_seconds and NEVER delete any
+            # session currently referenced by a queued or running render job (B2-05).
             video_ttl = max(max_age_seconds * 2, 7200)
             for vid, session in self._videos.items():
+                if vid in active_video_ids or session.path.parent.resolve() in active_video_dirs:
+                    continue
                 if now - session.created_at > video_ttl:
                     expired_video_ids.append(vid)
             for vid in expired_video_ids:
@@ -238,6 +293,8 @@ class JobManager:
                 if session is not None and session.path.parent.exists():
                     shutil.rmtree(session.path.parent, ignore_errors=True)
                     removed += 1
+
+            live_video_dirs = {s.path.parent.resolve() for s in self._videos.values()} | active_video_dirs
 
         # Sweep orphaned job dirs left from earlier launches
         if self.work_root.is_dir():
@@ -257,8 +314,6 @@ class JobManager:
         # Sweep orphaned cached video dirs
         if self.videos_root.is_dir():
             video_ttl = max(max_age_seconds * 2, 7200)
-            with self._lock:
-                live_video_dirs = {s.path.parent.resolve() for s in self._videos.values()}
             for child in self.videos_root.iterdir():
                 if not child.is_dir() or not child.name.startswith("vid_"):
                     continue
