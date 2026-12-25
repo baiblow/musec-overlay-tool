@@ -233,6 +233,37 @@ class AssetCatalog:
         """Convenience constructor for a directory of assets."""
         return cls.from_source(DirectoryAssetSource(directory, recursive=recursive))
 
+    @classmethod
+    def from_layered_sources(
+        cls,
+        base_source: AssetSource | None,
+        *,
+        excluded_codes: Iterable[str] | None = None,
+        override_source: AssetSource | None = None,
+    ) -> AssetCatalog:
+        """Build a zero-copy layered catalog: base folder minus excluded_codes, overridden by extra files."""
+        mapping: dict[str, Path] = {}
+        warnings: list[str] = []
+
+        if base_source is not None:
+            base_cat = cls.from_source(base_source)
+            mapping.update(base_cat.mapping)
+            warnings.extend(base_cat.warnings)
+
+        if excluded_codes:
+            for raw_code in excluded_codes:
+                norm_key = normalize_asset_code(str(raw_code))
+                if norm_key:
+                    mapping.pop(norm_key, None)
+
+        if override_source is not None:
+            override_cat = cls.from_source(override_source)
+            # Manual overrides unconditionally win over base folder and clear prior exclusions.
+            mapping.update(override_cat.mapping)
+            warnings.extend(override_cat.warnings)
+
+        return cls(mapping=mapping, warnings=warnings)
+
 
 def compute_scaled_size(orig_w: int, orig_h: int, layout: LayoutConfig) -> tuple[int, int]:
     """Compute aspect-ratio-preserving target dimensions for a source image."""
@@ -284,6 +315,10 @@ def _place_top_left(img_rgba: Image.Image, target_w: int, target_h: int, canvas_
 def _open_image_safe(path: Path) -> Image.Image:
     try:
         return Image.open(path)
+    except Image.DecompressionBombError as exc:
+        raise ValueError(
+            f"素材文件「{path.name}」分辨率过大，触发安全内存保护，请先缩小图片尺寸后再试。"
+        ) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise ValueError(f"素材文件「{path.name}」无法打开或已损坏，请检查图片格式是否正常。") from exc
 

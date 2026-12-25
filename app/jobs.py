@@ -6,6 +6,7 @@ actions can submit and monitor render tasks without HTTP upload overhead.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from fractions import Fraction
@@ -17,7 +18,13 @@ from threading import Lock
 import time
 import uuid
 
-from app.assets import AssetCatalog, DirectoryAssetSource, is_safe_asset_code, prepare_asset_cache
+from app.assets import (
+    AssetCatalog,
+    DirectoryAssetSource,
+    is_safe_asset_code,
+    normalize_asset_code,
+    prepare_asset_cache,
+)
 from app.models import AssetFolderSession, JobRecord, LayoutConfig, VideoInfo, VideoSession
 from app.renderer import probe_video, render_overlay_video
 from app.runtime import get_work_root
@@ -26,6 +33,30 @@ from app.srt_parser import parse_srt_bytes
 MAX_RECENT_VIDEOS = 8
 MAX_CACHED_RECENT_VIDEOS = 5
 _RECENT_CACHE_TTL_SECONDS = 7 * 24 * 3600
+
+
+def _stat_file_fingerprint(path: Path) -> tuple[int | None, int | None]:
+    """Return (file_size, file_mtime_ns) for change detection without opening the file."""
+    try:
+        st = path.stat()
+        return int(st.st_size), int(st.st_mtime_ns)
+    except OSError:
+        return None, None
+
+
+def _compute_file_sha256(path: Path) -> str | None:
+    """Compute a streaming SHA-256 hex digest for cached upload deduplication."""
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
 
 
 class JobManager:
@@ -72,18 +103,42 @@ class JobManager:
         except OSError:
             return False
 
-    def _delete_cached_video_dir_if_safe(self, session: VideoSession) -> bool:
+    def _collect_cached_video_dir_if_safe(self, session: VideoSession) -> Path | None:
+        """Validate and return the internal cached video dir for deletion OUTSIDE self._lock."""
         if session.source_kind != "cached":
-            return False
+            return None
         if not self._is_inside_videos_root(session.path):
-            return False
+            return None
         parent = session.path.parent
-        if parent.resolve() == self.videos_root.resolve() or not parent.name.startswith("vid_"):
+        try:
+            if parent.resolve() == self.videos_root.resolve() or not parent.name.startswith("vid_"):
+                return None
+        except OSError:
+            return None
+        return parent
+
+    def _delete_dirs_outside_lock(self, dirs: Iterable[Path]) -> int:
+        """Delete validated temp/cached directories after self._lock has been released."""
+        removed = 0
+        seen: set[Path] = set()
+        for directory in dirs:
+            try:
+                key = directory.resolve()
+            except OSError:
+                key = directory
+            if key in seen:
+                continue
+            seen.add(key)
+            if directory.exists():
+                shutil.rmtree(directory, ignore_errors=True)
+                removed += 1
+        return removed
+
+    def _delete_cached_video_dir_if_safe(self, session: VideoSession) -> bool:
+        target = self._collect_cached_video_dir_if_safe(session)
+        if target is None:
             return False
-        if parent.exists():
-            shutil.rmtree(parent, ignore_errors=True)
-            return True
-        return False
+        return self._delete_dirs_outside_lock([target]) > 0
 
     def _serialize_recent_record(self, session: VideoSession) -> dict:
         return {
@@ -104,6 +159,10 @@ class JobManager:
             "rotation": session.info.rotation,
             "video_start_offset_sec": session.info.video_start_offset_sec,
             "audio_duration_ms": session.info.audio_duration_ms,
+            "video_stream_index": session.info.video_stream_index,
+            "file_size": session.file_size,
+            "file_mtime_ns": session.file_mtime_ns,
+            "content_hash": session.content_hash,
         }
 
     def _save_recent_videos_locked(self) -> None:
@@ -143,6 +202,8 @@ class JobManager:
                 source_kind = "external" if kind_raw == "external" else "cached"
                 fps_num = max(1, int(item.get("fps_num") or 30))
                 fps_den = max(1, int(item.get("fps_den") or 1))
+                raw_stream_idx = item.get("video_stream_index")
+                stream_idx = int(raw_stream_idx) if raw_stream_idx is not None else None
                 info = VideoInfo(
                     width=int(item["width"]),
                     height=int(item["height"]),
@@ -155,8 +216,12 @@ class JobManager:
                     rotation=int(item.get("rotation") or 0),
                     video_start_offset_sec=float(item.get("video_start_offset_sec") or 0.0),
                     audio_duration_ms=item.get("audio_duration_ms"),
+                    video_stream_index=stream_idx,
                 )
                 created_at = float(item.get("last_used_at") or time.time())
+                raw_size = item.get("file_size")
+                raw_mtime = item.get("file_mtime_ns")
+                raw_hash = item.get("content_hash")
                 loaded.append(
                     VideoSession(
                         video_id=vid,
@@ -165,6 +230,9 @@ class JobManager:
                         info=info,
                         created_at=created_at,
                         source_kind=source_kind,  # type: ignore[arg-type]
+                        file_size=int(raw_size) if raw_size is not None else None,
+                        file_mtime_ns=int(raw_mtime) if raw_mtime is not None else None,
+                        content_hash=str(raw_hash) if isinstance(raw_hash, str) and raw_hash else None,
                     )
                 )
             except (KeyError, TypeError, ValueError, OSError):
@@ -185,10 +253,10 @@ class JobManager:
                 active_ids.add(rec.video_id)
         return active_ids
 
-    def _trim_recent_videos_locked(self) -> None:
+    def _trim_recent_videos_locked(self) -> list[Path]:
         active_ids = self._active_video_ids_locked()
         ordered = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)
-        to_delete_dirs: list[VideoSession] = []
+        to_delete_dirs: list[Path] = []
 
         cached_list = [s for s in ordered if s.source_kind == "cached"]
         if len(cached_list) > MAX_CACHED_RECENT_VIDEOS:
@@ -196,7 +264,9 @@ class JobManager:
                 if sess.video_id in active_ids:
                     continue
                 self._videos.pop(sess.video_id, None)
-                to_delete_dirs.append(sess)
+                stale_dir = self._collect_cached_video_dir_if_safe(sess)
+                if stale_dir is not None:
+                    to_delete_dirs.append(stale_dir)
 
         ordered_after = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)
         if len(ordered_after) > MAX_RECENT_VIDEOS:
@@ -204,47 +274,113 @@ class JobManager:
                 if sess.video_id in active_ids:
                     continue
                 self._videos.pop(sess.video_id, None)
-                to_delete_dirs.append(sess)
+                stale_dir = self._collect_cached_video_dir_if_safe(sess)
+                if stale_dir is not None:
+                    to_delete_dirs.append(stale_dir)
 
         self._save_recent_videos_locked()
-        for sess in to_delete_dirs:
-            self._delete_cached_video_dir_if_safe(sess)
+        return to_delete_dirs
 
-    def register_video_session(self, video_id: str, filename: str, video_path: Path) -> VideoSession:
-        """Probe and register an uploaded source video for zero-reupload folder/layout re-exports."""
+    def register_video_session(
+        self,
+        video_id: str,
+        filename: str,
+        video_path: Path,
+        *,
+        content_hash: str | None = None,
+    ) -> VideoSession:
+        """Probe and register an uploaded source video, deduplicating identical (filename, content) uploads."""
+        file_size, file_mtime_ns = _stat_file_fingerprint(video_path)
+        digest = content_hash or _compute_file_sha256(video_path)
+        now = time.time()
+
+        # Deduplicate browser re-uploads with identical filename and SHA-256 content.
+        if digest:
+            duplicate_cleanup: list[Path] = []
+            reused: VideoSession | None = None
+            with self._lock:
+                for existing in self._videos.values():
+                    if (
+                        existing.source_kind == "cached"
+                        and existing.content_hash == digest
+                        and existing.filename.casefold() == filename.casefold()
+                        and existing.path.is_file()
+                    ):
+                        reused = replace(existing, created_at=now)
+                        self._videos[existing.video_id] = reused
+                        duplicate_cleanup.extend(self._trim_recent_videos_locked())
+                        try:
+                            if (
+                                self._is_inside_videos_root(video_path)
+                                and video_path.parent.resolve() != existing.path.parent.resolve()
+                                and video_path.parent.name.startswith("vid_")
+                            ):
+                                duplicate_cleanup.append(video_path.parent)
+                        except OSError:
+                            pass
+                        break
+            if reused is not None:
+                self._delete_dirs_outside_lock(duplicate_cleanup)
+                return reused
+
         info = probe_video(video_path)
         session = VideoSession(
             video_id=video_id,
             filename=filename,
             path=video_path,
             info=info,
-            created_at=time.time(),
+            created_at=now,
             source_kind="cached",
+            file_size=file_size,
+            file_mtime_ns=file_mtime_ns,
+            content_hash=digest,
         )
         with self._lock:
             self._videos[video_id] = session
-            self._trim_recent_videos_locked()
+            stale_dirs = self._trim_recent_videos_locked()
+        self._delete_dirs_outside_lock(stale_dirs)
         return session
 
     def register_external_video(self, video_path: Path) -> VideoSession:
-        """Bookmark a user-picked local video in-place (zero copy) and refresh its recent history slot."""
+        """Bookmark a user-picked local video in-place (zero copy) and re-probe if file changed on disk."""
         resolved = video_path.resolve()
         if not resolved.is_file():
             raise ValueError("所选视频文件不存在。")
+        file_size, file_mtime_ns = _stat_file_fingerprint(resolved)
         now = time.time()
+        matched_existing_id: str | None = None
+        stale_dirs: list[Path] = []
         with self._lock:
             for existing in self._videos.values():
                 if existing.source_kind == "external":
                     try:
                         if existing.path.resolve() == resolved:
-                            refreshed = replace(existing, filename=resolved.name, created_at=now)
-                            self._videos[existing.video_id] = refreshed
-                            self._trim_recent_videos_locked()
-                            return refreshed
+                            unchanged = (
+                                file_size is not None
+                                and file_mtime_ns is not None
+                                and existing.file_size == file_size
+                                and existing.file_mtime_ns == file_mtime_ns
+                            )
+                            if unchanged:
+                                refreshed = replace(existing, filename=resolved.name, created_at=now)
+                                self._videos[existing.video_id] = refreshed
+                                stale_dirs = self._trim_recent_videos_locked()
+                                result_unchanged: VideoSession | None = refreshed
+                            else:
+                                matched_existing_id = existing.video_id
+                                result_unchanged = None
+                            break
                     except OSError:
                         continue
+            else:
+                result_unchanged = None
+
+        if result_unchanged is not None:
+            self._delete_dirs_outside_lock(stale_dirs)
+            return result_unchanged
+
         info = probe_video(resolved)
-        video_id = uuid.uuid4().hex[:12]
+        video_id = matched_existing_id or uuid.uuid4().hex[:12]
         session = VideoSession(
             video_id=video_id,
             filename=resolved.name,
@@ -252,10 +388,13 @@ class JobManager:
             info=info,
             created_at=now,
             source_kind="external",
+            file_size=file_size,
+            file_mtime_ns=file_mtime_ns,
         )
         with self._lock:
             self._videos[video_id] = session
-            self._trim_recent_videos_locked()
+            stale_dirs = self._trim_recent_videos_locked()
+        self._delete_dirs_outside_lock(stale_dirs)
         return session
 
     def list_recent_videos(self) -> list[dict]:
@@ -280,7 +419,11 @@ class JobManager:
             ]
 
     def activate_recent_video(self, video_id: str) -> VideoSession | None:
-        """Promote a recent video back to active use; drop it if the underlying file vanished."""
+        """Promote a recent video back to active use; drop if missing and re-probe external files if changed."""
+        stale_dirs: list[Path] = []
+        needs_reprobe_path: Path | None = None
+        reprobe_fp: tuple[int | None, int | None] = (None, None)
+
         with self._lock:
             session = self._videos.get(video_id)
             if session is None:
@@ -289,15 +432,65 @@ class JobManager:
                 removed = self._videos.pop(video_id, None)
                 self._save_recent_videos_locked()
                 if removed is not None:
-                    self._delete_cached_video_dir_if_safe(removed)
+                    d = self._collect_cached_video_dir_if_safe(removed)
+                    if d is not None:
+                        stale_dirs.append(d)
+                session = None
+            elif session.source_kind == "external":
+                cur_size, cur_mtime = _stat_file_fingerprint(session.path)
+                if (
+                    cur_size is None
+                    or cur_mtime is None
+                    or session.file_size != cur_size
+                    or session.file_mtime_ns != cur_mtime
+                ):
+                    needs_reprobe_path = session.path
+                    reprobe_fp = (cur_size, cur_mtime)
+                else:
+                    refreshed = replace(session, created_at=time.time())
+                    self._videos[video_id] = refreshed
+                    self._save_recent_videos_locked()
+                    return refreshed
+            else:
+                refreshed = replace(session, created_at=time.time())
+                self._videos[video_id] = refreshed
+                self._save_recent_videos_locked()
+                return refreshed
+
+        if stale_dirs:
+            self._delete_dirs_outside_lock(stale_dirs)
+        if session is None:
+            return None
+
+        assert needs_reprobe_path is not None
+        try:
+            new_info = probe_video(needs_reprobe_path)
+        except FileNotFoundError:
+            with self._lock:
+                self._videos.pop(video_id, None)
+                self._save_recent_videos_locked()
+            return None
+
+        cur_size, cur_mtime = reprobe_fp
+        with self._lock:
+            latest = self._videos.get(video_id)
+            if latest is None:
                 return None
-            refreshed = replace(session, created_at=time.time())
-            self._videos[video_id] = refreshed
+            updated = replace(
+                latest,
+                filename=needs_reprobe_path.name,
+                info=new_info,
+                created_at=time.time(),
+                file_size=cur_size,
+                file_mtime_ns=cur_mtime,
+            )
+            self._videos[video_id] = updated
             self._save_recent_videos_locked()
-            return refreshed
+            return updated
 
     def remove_recent_video(self, video_id: str) -> bool:
-        """Remove a video from recent history (only deletes disk files for internal cached uploads)."""
+        """Remove a video from recent history (only deletes disk files for internal cached uploads, outside lock)."""
+        stale_dirs: list[Path] = []
         with self._lock:
             session = self._videos.get(video_id)
             if session is None:
@@ -306,27 +499,33 @@ class JobManager:
             self._videos.pop(video_id, None)
             self._save_recent_videos_locked()
             if video_id not in active_ids:
-                self._delete_cached_video_dir_if_safe(session)
-            return True
+                d = self._collect_cached_video_dir_if_safe(session)
+                if d is not None:
+                    stale_dirs.append(d)
+        self._delete_dirs_outside_lock(stale_dirs)
+        return True
 
     def clear_recent_videos(self, keep_video_id: str | None = None) -> int:
         """Clear recent history except any active rendering videos and optional keep_video_id."""
+        stale_dirs: list[Path] = []
+        removed_count = 0
         with self._lock:
             active_ids = self._active_video_ids_locked()
             protected = set(active_ids)
             if keep_video_id:
                 protected.add(keep_video_id)
-            removed_sessions: list[VideoSession] = []
             for vid in list(self._videos.keys()):
                 if vid in protected:
                     continue
                 sess = self._videos.pop(vid, None)
                 if sess is not None:
-                    removed_sessions.append(sess)
+                    removed_count += 1
+                    d = self._collect_cached_video_dir_if_safe(sess)
+                    if d is not None:
+                        stale_dirs.append(d)
             self._save_recent_videos_locked()
-            for sess in removed_sessions:
-                self._delete_cached_video_dir_if_safe(sess)
-            return len(removed_sessions)
+        self._delete_dirs_outside_lock(stale_dirs)
+        return removed_count
 
     def register_asset_folder(self, folder_path: Path, *, max_sessions: int = 64) -> AssetFolderSession:
         """Register a user-selected local asset folder under a random session ID (never mutating it)."""
@@ -365,7 +564,7 @@ class JobManager:
             return refreshed
 
     def scan_asset_folder(self, folder_id: str) -> dict | None:
-        """Recursively scan a registered asset folder and return structured metadata + content revision."""
+        """Recursively scan a registered asset folder, cache its mapping, and return metadata + revision."""
         session = self.get_asset_folder(folder_id)
         if session is None:
             return None
@@ -375,6 +574,7 @@ class JobManager:
 
         digest = hashlib.sha1()
         assets_list: list[dict[str, object]] = []
+        cached_mapping: dict[str, Path] = {}
         items_sorted = sorted(
             catalog.mapping.items(),
             key=lambda pair: (
@@ -392,6 +592,7 @@ class JobManager:
                 st = resolved_file.stat()
             except OSError:
                 continue
+            cached_mapping[norm_key] = resolved_file
             digest.update(f"{norm_key}|{rel_posix}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8", errors="ignore"))
             assets_list.append(
                 {
@@ -402,6 +603,16 @@ class JobManager:
                 }
             )
         revision = digest.hexdigest()[:12]
+        with self._lock:
+            current = self._asset_folders.get(folder_id)
+            if current is not None:
+                self._asset_folders[folder_id] = replace(
+                    current,
+                    last_accessed=time.time(),
+                    revision=revision,
+                    cached_mapping=cached_mapping,
+                    cached_scanned=True,
+                )
         return {
             "folder_id": session.folder_id,
             "folder_name": session.folder_name,
@@ -412,24 +623,42 @@ class JobManager:
         }
 
     def resolve_asset_folder_preview(self, folder_id: str, code: str) -> Path | None:
-        """Safely resolve a single asset preview file inside a registered local folder."""
+        """Safely resolve a single asset preview file using the cached folder scan (O(1) on cache hit)."""
         if not is_safe_asset_code(code):
             return None
         session = self.get_asset_folder(folder_id)
         if session is None:
             return None
         root_resolved = session.root_path.resolve()
-        catalog = AssetCatalog.from_source(DirectoryAssetSource(root_resolved, recursive=True))
-        matched = catalog.resolve(code)
-        if matched is None:
-            return None
-        try:
-            resolved_file = matched.resolve()
-            if not resolved_file.is_relative_to(root_resolved) or not resolved_file.is_file():
+        norm_key = normalize_asset_code(code)
+
+        def _validate_candidate(candidate: Path | None) -> Path | None:
+            if candidate is None:
                 return None
-            return resolved_file
-        except OSError:
+            try:
+                resolved_file = candidate.resolve()
+                if not resolved_file.is_relative_to(root_resolved) or not resolved_file.is_file():
+                    return None
+                return resolved_file
+            except OSError:
+                return None
+
+        if session.cached_scanned:
+            cached_path = session.cached_mapping.get(norm_key)
+            validated = _validate_candidate(cached_path)
+            if validated is not None:
+                return validated
+            # Only rescan when an expected cached file vanished on disk (e.g. replaced by another format).
+            if cached_path is None:
+                return None
+
+        # Cold cache (never scanned yet) or stale vanished entry: scan once and refresh cache.
+        if self.scan_asset_folder(folder_id) is None:
             return None
+        refreshed = self.get_asset_folder(folder_id)
+        if refreshed is None:
+            return None
+        return _validate_candidate(refreshed.cached_mapping.get(norm_key))
 
     def get_video_session(self, video_id: str) -> VideoSession | None:
         """Look up a cached or bookmarked source video session by ID."""
@@ -478,6 +707,9 @@ class JobManager:
         cleanup_assets_after: bool = True,
         assets_recursive: bool = False,
         video_id: str | None = None,
+        excluded_codes: set[str] | None = None,
+        override_assets_dir: Path | None = None,
+        cleanup_override_assets_after: bool = True,
     ) -> JobRecord:
         """Register and asynchronously execute a render task."""
         layout.validate()
@@ -508,6 +740,7 @@ class JobManager:
 
         self.cleanup_expired_jobs(max_age_seconds=3600)
 
+        frozen_excluded = frozenset(excluded_codes) if excluded_codes else frozenset()
         self._executor.submit(
             self._run_job,
             job_id,
@@ -519,6 +752,9 @@ class JobManager:
             cleanup_video_after,
             cleanup_assets_after,
             assets_recursive,
+            frozen_excluded,
+            override_assets_dir,
+            cleanup_override_assets_after,
         )
         return self._snapshot_record(record)
 
@@ -533,6 +769,9 @@ class JobManager:
         cleanup_video_after: bool,
         cleanup_assets_after: bool,
         assets_recursive: bool,
+        excluded_codes: frozenset[str] = frozenset(),
+        override_assets_dir: Path | None = None,
+        cleanup_override_assets_after: bool = True,
     ) -> None:
         try:
             self._update(job_id, status="running", progress=5, message="正在探测源视频时长与画面信息…")
@@ -542,7 +781,20 @@ class JobManager:
             srt_result = parse_srt_bytes(srt_bytes, default_end_ms=video_info.duration_ms)
 
             self._update(job_id, progress=15, message="正在缩放贴图并准备透明画布缓存…")
-            catalog = AssetCatalog.from_directory(assets_dir, recursive=assets_recursive)
+            if excluded_codes or override_assets_dir is not None:
+                base_source = DirectoryAssetSource(assets_dir, recursive=assets_recursive)
+                override_source = (
+                    DirectoryAssetSource(override_assets_dir, recursive=False)
+                    if override_assets_dir is not None
+                    else None
+                )
+                catalog = AssetCatalog.from_layered_sources(
+                    base_source,
+                    excluded_codes=excluded_codes,
+                    override_source=override_source,
+                )
+            else:
+                catalog = AssetCatalog.from_directory(assets_dir, recursive=assets_recursive)
             referenced_codes = [event.code for event in srt_result.events]
             asset_cache = prepare_asset_cache(
                 catalog,
@@ -599,6 +851,12 @@ class JobManager:
                         shutil.rmtree(assets_dir, ignore_errors=True)
                 except OSError:
                     pass
+            if cleanup_override_assets_after and override_assets_dir is not None and override_assets_dir.is_dir():
+                try:
+                    if override_assets_dir.resolve().is_relative_to(self.work_root.resolve()):
+                        shutil.rmtree(override_assets_dir, ignore_errors=True)
+                except OSError:
+                    pass
 
     @staticmethod
     def _snapshot_record(record: JobRecord) -> JobRecord:
@@ -623,7 +881,7 @@ class JobManager:
             return self._snapshot_record(record) if record is not None else None
 
     def cleanup_expired_jobs(self, max_age_seconds: int = 3600) -> int:
-        """Delete stale temporary job directories and expired cached videos."""
+        """Delete stale temporary job directories and expired cached videos outside self._lock."""
         now = time.time()
         removed = 0
 
@@ -632,6 +890,7 @@ class JobManager:
         active_video_dirs: set[Path] = set()
         expired_ids: list[str] = []
         expired_video_ids: list[str] = []
+        dirs_to_delete: list[Path] = []
         with self._lock:
             for jid, rec in self._jobs.items():
                 if rec.status in ("queued", "running"):
@@ -647,9 +906,8 @@ class JobManager:
             for jid in expired_ids:
                 rec = self._jobs.pop(jid, None)
                 self._created_at.pop(jid, None)
-                if rec is not None and rec.work_dir.exists():
-                    shutil.rmtree(rec.work_dir, ignore_errors=True)
-                    removed += 1
+                if rec is not None:
+                    dirs_to_delete.append(rec.work_dir)
 
             # Keep cached recent videos for at least 7 days (unless trimmed by count cap) and NEVER
             # delete external user files or any session currently referenced by an active render job.
@@ -662,13 +920,18 @@ class JobManager:
             if expired_video_ids:
                 for vid in expired_video_ids:
                     session = self._videos.pop(vid, None)
-                    if session is not None and self._delete_cached_video_dir_if_safe(session):
-                        removed += 1
+                    if session is not None:
+                        d = self._collect_cached_video_dir_if_safe(session)
+                        if d is not None:
+                            dirs_to_delete.append(d)
                 self._save_recent_videos_locked()
 
             live_video_dirs = {
                 s.path.parent.resolve() for s in self._videos.values() if s.source_kind == "cached"
             } | active_video_dirs
+
+        # Execute all directory deletions outside self._lock so status polls never block.
+        removed += self._delete_dirs_outside_lock(dirs_to_delete)
 
         # Sweep orphaned job dirs left from earlier launches
         if self.work_root.is_dir():

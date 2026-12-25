@@ -34,6 +34,7 @@ ProgressCallback = Callable[[int, str], None]
 _MP4_COPY_SAFE_AUDIO_CODECS = frozenset({"aac", "mp3"})
 _MAX_REASONABLE_FPS = Fraction(240, 1)
 _DEFAULT_FALLBACK_FPS = Fraction(30, 1)
+_FFPROBE_TIMEOUT_SECONDS = 30
 
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen] = set()
@@ -113,6 +114,39 @@ def _extract_rotation(video_stream: dict) -> int:
     return 0
 
 
+_STILL_IMAGE_CODECS = frozenset({"mjpeg", "png", "bmp", "webp", "gif", "tiff"})
+
+
+def _select_primary_video_stream(streams: list[dict]) -> dict | None:
+    """Pick the primary video stream, skipping embedded cover art (attached_pic/still/non-default image streams)."""
+    video_streams = [s for s in streams if s.get("codec_type") == "video"]
+    if not video_streams:
+        return None
+    if len(video_streams) == 1:
+        return video_streams[0]
+
+    def _flag(disp: dict, key: str) -> int:
+        try:
+            return 1 if int(disp.get(key) or 0) == 1 else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _rank(item: tuple[int, dict]) -> tuple[int, int, int, int]:
+        pos, stream = item
+        disp = stream.get("disposition") or {}
+        is_non_main = (
+            _flag(disp, "attached_pic")
+            or _flag(disp, "timed_thumbnails")
+            or _flag(disp, "still_image")
+        )
+        is_not_default = 0 if _flag(disp, "default") else 1
+        codec = str(stream.get("codec_name") or "").lower()
+        is_still_codec = 1 if codec in _STILL_IMAGE_CODECS else 0
+        return (is_non_main, is_not_default, is_still_codec, pos)
+
+    return min(enumerate(video_streams), key=_rank)[1]
+
+
 def probe_video(video_path: Path) -> VideoInfo:
     """Inspect source video metadata via project-local/bundled ffprobe."""
     ffprobe = resolve_ffprobe()
@@ -131,14 +165,20 @@ def probe_video(video_path: Path) -> VideoInfo:
         "-show_streams",
         str(video_path),
     ]
-    completed = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **_hidden_subprocess_kwargs(),
-    )
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_FFPROBE_TIMEOUT_SECONDS,
+            **_hidden_subprocess_kwargs(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"探测源视频信息超时（超过 {_FFPROBE_TIMEOUT_SECONDS} 秒），请检查视频文件是否损坏或所在磁盘是否响应过慢。"
+        ) from exc
     if completed.returncode != 0:
         raise RuntimeError(f"ffprobe 探测视频失败：{completed.stderr.strip()}")
 
@@ -146,9 +186,15 @@ def probe_video(video_path: Path) -> VideoInfo:
     streams = data.get("streams") or []
     fmt = data.get("format") or {}
 
-    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video_stream = _select_primary_video_stream(streams)
     if video_stream is None:
         raise ValueError("上传的文件中未检测到有效视频画面轨。")
+
+    raw_stream_idx = video_stream.get("index")
+    try:
+        video_stream_index = int(raw_stream_idx) if raw_stream_idx is not None else None
+    except (TypeError, ValueError):
+        video_stream_index = None
 
     audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
 
@@ -237,6 +283,7 @@ def probe_video(video_path: Path) -> VideoInfo:
         rotation=rotation,
         video_start_offset_sec=video_start_offset_sec,
         audio_duration_ms=audio_duration_ms,
+        video_stream_index=video_stream_index,
     )
 
 
@@ -320,7 +367,8 @@ def render_overlay_video(
             f"检测到源视频画面起点晚于容器/音频起点约 {video_info.video_start_offset_sec:.2f} 秒，已自动归零对齐贴图与音画节奏。"
         )
 
-    # Build a single-overlay filtergraph (Constitution C1).
+    # Build a single-overlay filtergraph (Constitution C1), explicitly selecting the main video stream.
+    video_in_label = f"[0:{video_info.video_stream_index}]" if video_info.video_stream_index is not None else "[0:v:0]"
     base_filters: list[str] = []
     if has_pts_offset:
         base_filters.append("setpts=PTS-STARTPTS")
@@ -330,22 +378,28 @@ def render_overlay_video(
         base_filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
     if base_filters:
-        base_chain = f"[0:v]{','.join(base_filters)}[base];[base][1:v]"
+        base_chain = f"{video_in_label}{','.join(base_filters)}[base];[base][1:v]"
     else:
-        base_chain = "[0:v][1:v]"
+        base_chain = f"{video_in_label}[1:v]"
 
     filter_parts = [
         f"{base_chain}overlay=x={layout.x}:y={layout.y}:eof_action=repeat,format=yuv420p[vout]"
     ]
+    target_dur_sec = video_info.duration_ms / 1000.0
     filter_audio = video_info.has_audio and has_pts_offset
     if filter_audio:
-        offset_ms = int(round(video_info.video_start_offset_sec * 1000))
+        offset_sec = video_info.video_start_offset_sec
+        offset_ms = int(round(offset_sec * 1000))
+        # Explicitly cap audio upper bound with atrim so we never need -shortest (which would truncate
+        # the full video whenever the trimmed audio happens to be shorter than video duration).
         if video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50:
             filter_parts.append(
-                f"[0:a:0]atrim=start={video_info.video_start_offset_sec:.6f},asetpts=PTS-STARTPTS[aout]"
+                f"[0:a:0]atrim=start={offset_sec:.6f}:end={offset_sec + target_dur_sec:.6f},asetpts=PTS-STARTPTS[aout]"
             )
         else:
-            filter_parts.append("[0:a:0]asetpts=PTS-STARTPTS[aout]")
+            filter_parts.append(
+                f"[0:a:0]atrim=end={target_dur_sec:.6f},asetpts=PTS-STARTPTS[aout]"
+            )
 
     filter_complex = ";".join(filter_parts)
 
@@ -374,9 +428,11 @@ def render_overlay_video(
     ]
 
     use_shortest = False
+    output_max_duration_sec: float | None = None
     if video_info.has_audio:
         if filter_audio:
             cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
+            use_shortest = False
         else:
             codec = (video_info.audio_codec or "").lower()
             cmd.extend(["-map", "0:a:0?"])
@@ -385,14 +441,14 @@ def render_overlay_video(
             else:
                 cmd.extend(["-c:a", "aac", "-b:a", "192k"])
                 warnings.append(f"源视频音轨格式（{codec or '未知'}）不适合直接装入 MP4，已自动转为 AAC 音频。")
-        # Avoid cutting the video early if the audio track is significantly shorter than the video,
-        # while always trimming longer/unknown-duration audio tracks to match video length (C4.4).
-        audio_meaningfully_shorter = (
-            video_info.audio_duration_ms is not None
-            and not has_pts_offset
-            and (video_info.audio_duration_ms + 50) < video_info.duration_ms
-        )
-        use_shortest = not audio_meaningfully_shorter
+            if video_info.audio_duration_ms is not None:
+                # Trim only when audio is at least as long as video; never cut video for shorter audio.
+                use_shortest = (video_info.audio_duration_ms + 50) >= video_info.duration_ms
+            else:
+                # Unknown per-stream audio duration (e.g. MKV): cap output length instead of -shortest
+                # so long audio cannot extend tail while short audio cannot truncate video.
+                frame_pad_sec = max(0.05, float(Fraction(1, 1) / fps))
+                output_max_duration_sec = target_dur_sec + frame_pad_sec
     else:
         cmd.append("-an")
 
@@ -412,6 +468,8 @@ def render_overlay_video(
     )
     if use_shortest:
         cmd.append("-shortest")
+    elif output_max_duration_sec is not None:
+        cmd.extend(["-t", f"{output_max_duration_sec:.6f}"])
     cmd.append(str(output_path))
 
     stderr_lines: deque[str] = deque(maxlen=80)

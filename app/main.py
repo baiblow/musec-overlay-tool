@@ -7,6 +7,7 @@ handles HTTP endpoints, safe upload streaming, static asset serving, and seriali
 from __future__ import annotations
 
 from collections.abc import Callable
+import hashlib
 import json
 import math
 import mimetypes
@@ -14,6 +15,7 @@ from pathlib import Path
 import shutil
 import threading
 from typing import Literal
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -21,8 +23,6 @@ from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from app.assets import (
-    AssetCatalog,
-    DirectoryAssetSource,
     SUPPORTED_ASSET_EXTENSIONS,
     normalize_asset_code,
 )
@@ -52,6 +52,46 @@ def _save_upload_file(upload: StarletteUploadFile, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("wb") as out:
         shutil.copyfileobj(upload.file, out, length=1024 * 1024)
+
+
+def _save_upload_file_with_sha256(upload: StarletteUploadFile, target: Path) -> str:
+    """Stream an upload to disk while computing its SHA-256 digest in one pass."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    with target.open("wb") as out:
+        while True:
+            chunk = upload.file.read(1024 * 1024)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            out.write(chunk)
+    return hasher.hexdigest()
+
+
+_LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _verify_local_shutdown_origin(request: Request) -> None:
+    """Reject cross-site browser requests to /api/shutdown while allowing same-origin & local CLI calls."""
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+        raise HTTPException(status_code=403, detail="拒绝来自外部站点的跨站关服请求。")
+
+    req_host = (request.headers.get("host") or "").strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    source_url = origin or referer
+    if not source_url:
+        return
+    if origin.lower() == "null":
+        raise HTTPException(status_code=403, detail="拒绝无效来源的关服请求。")
+    parsed = urlparse(source_url)
+    host_only = (parsed.hostname or "").lower()
+    netloc = (parsed.netloc or "").lower()
+    if parsed.scheme not in ("http", "https") or host_only not in _LOCAL_LOOPBACK_HOSTS:
+        raise HTTPException(status_code=403, detail="拒绝非本机来源的关服请求。")
+    if req_host and netloc != req_host:
+        raise HTTPException(status_code=403, detail="拒绝不同端口或跨源页面的关服请求。")
 
 
 def _parse_int(raw: str | None, field_label: str, default: int = 0) -> int:
@@ -104,17 +144,23 @@ def _parse_excluded_codes(raw: object) -> set[str]:
     return {normalize_asset_code(part) for part in stripped.split(",") if part.strip()}
 
 
-def _remove_same_stem_assets(target_dir: Path, stem: str) -> None:
-    target_norm = normalize_asset_code(stem)
-    if not target_dir.is_dir():
-        return
-    for existing in list(target_dir.iterdir()):
-        if not existing.is_file():
+def _save_uploaded_assets_dedup(uploaded_assets: list[StarletteUploadFile], target_dir: Path) -> None:
+    """Write uploaded asset files into target_dir with O(1) same-stem replacement."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    written_by_stem: dict[str, Path] = {}
+    for idx, item in enumerate(uploaded_assets):
+        safe_name = _safe_filename(item.filename, f"asset_{idx}")
+        if Path(safe_name).suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
             continue
-        if existing.suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
+        norm_stem = normalize_asset_code(Path(safe_name).stem)
+        if not norm_stem:
             continue
-        if normalize_asset_code(existing.stem) == target_norm:
-            existing.unlink(missing_ok=True)
+        prev = written_by_stem.get(norm_stem)
+        dest = target_dir / safe_name
+        if prev is not None and prev != dest:
+            prev.unlink(missing_ok=True)
+        _save_upload_file(item, dest)
+        written_by_stem[norm_stem] = dest
 
 
 def _serialize_video_session(session: VideoSession) -> dict:
@@ -188,9 +234,10 @@ def create_app(
         )
 
     @app.post("/api/shutdown")
-    def request_shutdown() -> JSONResponse:
+    def request_shutdown(request: Request) -> JSONResponse:
         if not _is_shutdown_enabled() or shutdown_callback is None:
             raise HTTPException(status_code=403, detail="当前运行模式未开启网页关闭服务功能。")
+        _verify_local_shutdown_origin(request)
         timer = threading.Timer(0.15, shutdown_callback)
         timer.daemon = True
         timer.start()
@@ -208,8 +255,13 @@ def create_app(
             safe_name = _safe_filename(video_item.filename, "source.mp4")
             video_id, video_path = manager.allocate_video_path(safe_name)
             try:
-                _save_upload_file(video_item, video_path)
-                session = manager.register_video_session(video_id, safe_name, video_path)
+                content_hash = _save_upload_file_with_sha256(video_item, video_path)
+                session = manager.register_video_session(
+                    video_id,
+                    safe_name,
+                    video_path,
+                    content_hash=content_hash,
+                )
             except Exception as exc:
                 shutil.rmtree(video_path.parent, ignore_errors=True)
                 raise HTTPException(status_code=400, detail=f"读取源视频失败：{exc}") from exc
@@ -231,7 +283,10 @@ def create_app(
     @app.post("/api/recent-videos/{video_id}/activate")
     def activate_recent_video_endpoint(video_id: str) -> JSONResponse:
         manager: JobManager = app.state.job_manager
-        session = manager.activate_recent_video(video_id)
+        try:
+            session = manager.activate_recent_video(video_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"重新读取历史视频失败：{exc}") from exc
         if session is None:
             return JSONResponse(
                 status_code=404,
@@ -302,6 +357,8 @@ def create_app(
                 default_end_raw if isinstance(default_end_raw, str) else None,
                 "视频总时长",
             )
+            if default_end_ms is not None and default_end_ms <= 0:
+                default_end_ms = None
             if isinstance(srt_item, StarletteUploadFile) and srt_item.filename:
                 raw_bytes = await srt_item.read()
             elif isinstance(srt_text_item, str):
@@ -327,6 +384,7 @@ def create_app(
                         for ev in parsed.events
                     ],
                     "warnings": parsed.warnings,
+                    "layout_meta": parsed.layout_meta,
                 }
             )
         finally:
@@ -432,30 +490,20 @@ def create_app(
                     cleanup_video_after = True
 
                 assets_recursive = False
-                if folder_session is not None and not excluded_codes and not uploaded_assets:
+                override_assets_dir: Path | None = None
+                job_excluded_codes: set[str] | None = None
+                if folder_session is not None:
+                    # Zero-copy: read user's folder directly and only stage optional manual override uploads.
                     assets_dir = folder_session.root_path
                     cleanup_assets_after = False
                     assets_recursive = True
+                    job_excluded_codes = excluded_codes or None
+                    if uploaded_assets:
+                        override_assets_dir = work_dir / "override_assets"
+                        _save_uploaded_assets_dedup(uploaded_assets, override_assets_dir)
                 else:
                     assets_dir = work_dir / "assets"
-                    assets_dir.mkdir(parents=True, exist_ok=True)
-                    if folder_session is not None:
-                        folder_catalog = AssetCatalog.from_source(
-                            DirectoryAssetSource(folder_session.root_path, recursive=True)
-                        )
-                        for norm_key, src_path in folder_catalog.mapping.items():
-                            if norm_key in excluded_codes:
-                                continue
-                            if not src_path.is_file():
-                                continue
-                            _remove_same_stem_assets(assets_dir, src_path.stem)
-                            shutil.copy2(src_path, assets_dir / src_path.name)
-                    for idx, item in enumerate(uploaded_assets):
-                        safe_name = _safe_filename(item.filename, f"asset_{idx}")
-                        if Path(safe_name).suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
-                            continue
-                        _remove_same_stem_assets(assets_dir, Path(safe_name).stem)
-                        _save_upload_file(item, assets_dir / safe_name)
+                    _save_uploaded_assets_dedup(uploaded_assets, assets_dir)
                     cleanup_assets_after = True
 
                 record = manager.submit_render_job(
@@ -469,6 +517,9 @@ def create_app(
                     cleanup_assets_after=cleanup_assets_after,
                     assets_recursive=assets_recursive,
                     video_id=reused_video_session.video_id if reused_video_session is not None else None,
+                    excluded_codes=job_excluded_codes,
+                    override_assets_dir=override_assets_dir,
+                    cleanup_override_assets_after=True,
                 )
             except HTTPException:
                 shutil.rmtree(work_dir, ignore_errors=True)

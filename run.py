@@ -122,6 +122,26 @@ def _choose_timeline_content(dest: Path, lrc_content: str, srt_content: str | No
     return lrc_content
 
 
+def _get_working_area_for_point(x: int, y: int) -> tuple[int, int, int, int] | None:
+    """Thread-safe lookup of the monitor working area containing screen point (x, y)."""
+    try:
+        import System.Drawing as Drawing
+        import System.Windows.Forms as WinForms
+
+        wa = WinForms.Screen.FromPoint(Drawing.Point(int(x), int(y))).WorkingArea
+        return int(wa.X), int(wa.Y), int(wa.Width), int(wa.Height)
+    except Exception:
+        return None
+
+
+def _compute_restore_top_from_maximize(cursor_y: int, working_area_top: int | None) -> int:
+    """Clamp restored top coordinate to the active monitor top (supports negative-Y upper displays)."""
+    candidate = int(cursor_y - 16)
+    if working_area_top is None:
+        return candidate
+    return max(int(working_area_top), candidate)
+
+
 class DesktopApi:
     """Bridge exposed to window.pywebview.api for frameless window control, dialogs, and close guard."""
 
@@ -133,6 +153,8 @@ class DesktopApi:
         self._lock = threading.Lock()
         self._is_maximized = False
         self._normal_bounds: tuple[int, int, int, int] | None = None
+        self._cached_hwnd: int | None = None
+        self._cached_min_size: tuple[int, int] = (960, 680)
         self._pointer_loop_active = False
         self._applying_bounds = False
         self._last_saved_timeline_path: Path | None = None
@@ -152,20 +174,33 @@ class DesktopApi:
             return None
         return getattr(self._window, "native", None)
 
-    def _get_hwnd(self) -> int | None:
+    def _read_hwnd_on_ui_thread(self) -> int | None:
         form = self._get_native_form()
         if form is None:
             return None
-        handle = getattr(form, "Handle", None)
-        if handle is None:
-            return None
-        try:
-            return int(handle.ToInt64())
-        except Exception:
+        holder: dict[str, int | None] = {"hwnd": None}
+
+        def _do() -> None:
+            handle = getattr(form, "Handle", None)
+            if handle is None:
+                return
             try:
-                return int(handle.ToInt32())
+                holder["hwnd"] = int(handle.ToInt64())
             except Exception:
-                return None
+                try:
+                    holder["hwnd"] = int(handle.ToInt32())
+                except Exception:
+                    holder["hwnd"] = None
+
+        self._invoke_ui(_do)
+        if holder["hwnd"] is not None:
+            self._cached_hwnd = holder["hwnd"]
+        return holder["hwnd"]
+
+    def _get_hwnd(self) -> int | None:
+        if self._cached_hwnd:
+            return self._cached_hwnd
+        return self._read_hwnd_on_ui_thread()
 
     def _invoke_ui(self, fn) -> None:
         form = self._get_native_form()
@@ -199,25 +234,35 @@ class DesktopApi:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _apply_working_area_maximize(self) -> bool:
+    def _apply_working_area_maximize(self, anchor_point: tuple[int, int] | None = None) -> bool:
         form = self._get_native_form()
         if form is None:
             return False
         result_holder = {"maximized": self._is_maximized}
 
         def _do() -> None:
+            import System.Drawing as Drawing
             import System.Windows.Forms as WinForms
             from System.Drawing import Rectangle
 
             self._applying_bounds = True
             try:
                 if not self._is_maximized:
-                    b = form.Bounds
+                    # When triggered via external Win+Up (WindowState == Maximized), form.Bounds is
+                    # already fullscreen; prefer RestoreBounds so restore shrinks back accurately.
+                    is_non_normal = form.WindowState != WinForms.FormWindowState.Normal
+                    restore_b = getattr(form, "RestoreBounds", None) if is_non_normal else None
+                    b = restore_b if (restore_b is not None and restore_b.Width > 100 and restore_b.Height > 100) else form.Bounds
                     if b.Width > 100 and b.Height > 100:
                         self._normal_bounds = (int(b.X), int(b.Y), int(b.Width), int(b.Height))
                 if form.WindowState != WinForms.FormWindowState.Normal:
                     form.WindowState = WinForms.FormWindowState.Normal
-                wa = WinForms.Screen.FromControl(form).WorkingArea
+                if anchor_point is not None:
+                    wa = WinForms.Screen.FromPoint(
+                        Drawing.Point(int(anchor_point[0]), int(anchor_point[1]))
+                    ).WorkingArea
+                else:
+                    wa = WinForms.Screen.FromControl(form).WorkingArea
                 form.Bounds = Rectangle(int(wa.X), int(wa.Y), int(wa.Width), int(wa.Height))
                 self._is_maximized = True
                 result_holder["maximized"] = True
@@ -254,11 +299,36 @@ class DesktopApi:
         return result_holder["maximized"]
 
     def on_window_shown(self) -> None:
-        """Attach WinForms Resize guard so external Win+Up maximize never covers the taskbar."""
+        """Cache HWND/min-size on UI thread and attach WinForms Resize guard for taskbar-safe maximize."""
         if sys.platform != "win32":
             return
         form = self._get_native_form()
-        if form is None or not hasattr(form, "Resize"):
+        if form is None:
+            return
+
+        def _cache_ui_metrics() -> None:
+            handle = getattr(form, "Handle", None)
+            if handle is not None:
+                try:
+                    self._cached_hwnd = int(handle.ToInt64())
+                except Exception:
+                    try:
+                        self._cached_hwnd = int(handle.ToInt32())
+                    except Exception:
+                        pass
+            min_size = getattr(form, "MinimumSize", None)
+            if min_size is not None:
+                try:
+                    self._cached_min_size = (
+                        max(480, int(min_size.Width)),
+                        max(360, int(min_size.Height)),
+                    )
+                except Exception:
+                    pass
+
+        self._invoke_ui(_cache_ui_metrics)
+
+        if not hasattr(form, "Resize"):
             return
 
         def _on_resize(_sender, _args) -> None:
@@ -384,8 +454,10 @@ class DesktopApi:
                                 _, _, nw, nh = norm
                             else:
                                 nw, nh = max(960, int(cur_w * 0.78)), max(680, int(cur_h * 0.78))
+                            wa = _get_working_area_for_point(cx, cy)
+                            wa_top = wa[1] if wa is not None else None
                             new_left = int(cx - nw * ratio)
-                            new_top = max(0, int(cy - 16))
+                            new_top = _compute_restore_top_from_maximize(cy, wa_top)
                             self._apply_restore((new_left, new_top, nw, nh))
                             self._notify_max_state(False)
                             was_max = False
@@ -396,18 +468,11 @@ class DesktopApi:
                     time.sleep(0.008)
 
                 if dragged and not was_max:
-                    _cx, cy = _get_cursor_pos()
-                    form = self._get_native_form()
-                    if form is not None:
-                        try:
-                            import System.Windows.Forms as WinForms
-
-                            wa = WinForms.Screen.FromControl(form).WorkingArea
-                            if cy <= int(wa.Top) + 4:
-                                maximized = self._apply_working_area_maximize()
-                                self._notify_max_state(maximized)
-                        except Exception:
-                            pass
+                    end_cx, end_cy = _get_cursor_pos()
+                    wa = _get_working_area_for_point(end_cx, end_cy)
+                    if wa is not None and end_cy <= wa[1] + 4:
+                        maximized = self._apply_working_area_maximize(anchor_point=(end_cx, end_cy))
+                        self._notify_max_state(maximized)
             finally:
                 with self._lock:
                     self._pointer_loop_active = False
@@ -425,20 +490,14 @@ class DesktopApi:
         if self._is_maximized:
             return {"ok": False}
         hwnd = self._get_hwnd()
-        form = self._get_native_form()
-        if not hwnd or form is None:
+        if not hwnd:
             return {"ok": False}
         with self._lock:
             if self._pointer_loop_active:
                 return {"ok": False}
             self._pointer_loop_active = True
 
-        try:
-            min_size = getattr(form, "MinimumSize", None)
-            min_w = max(480, int(min_size.Width)) if min_size is not None else 960
-            min_h = max(360, int(min_size.Height)) if min_size is not None else 680
-        except Exception:
-            min_w, min_h = 960, 680
+        min_w, min_h = self._cached_min_size
 
         def _loop() -> None:
             try:
@@ -546,9 +605,18 @@ class DesktopApi:
         dest = Path(dest_str)
         if dest.suffix.lower() != ".mp4":
             dest = dest.with_suffix(".mp4")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(record.output_path, dest)
-        return {"saved": True, "path": str(dest)}
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(record.output_path, dest)
+            return {"saved": True, "path": str(dest)}
+        except OSError as exc:
+            return {"saved": False, "error": f"保存成品视频失败：{exc}"}
+
+    def reset_saved_timeline_path(self) -> dict:
+        """Forget the remembered quick-save timeline path when switching or clearing timelines."""
+        with self._lock:
+            self._last_saved_timeline_path = None
+        return {"ok": True}
 
     def save_text_file(
         self,
@@ -582,9 +650,12 @@ class DesktopApi:
         dest = Path(dest_str)
         if not dest.suffix:
             dest = dest.with_suffix(ext if ext in (".lrc", ".srt") else ".lrc")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        content = _choose_timeline_content(dest, lrc_content, srt_content)
-        dest.write_text(content, encoding="utf-8")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            content = _choose_timeline_content(dest, lrc_content, srt_content)
+            dest.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            return {"saved": False, "error": f"保存时间轴失败：{exc}"}
         with self._lock:
             self._last_saved_timeline_path = dest
         return {"saved": True, "path": str(dest), "format": dest.suffix.lower().lstrip(".")}

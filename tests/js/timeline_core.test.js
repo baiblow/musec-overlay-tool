@@ -119,3 +119,42 @@ test("SRT demo gaps, LRC clear-screen gap, and overlapping clip exclusion", () =
   assert.equal(res[0].computedEndMs, 2000);
   assert.equal(res[1].computedEndMs, 4000);
 });
+
+test("G2-06: resolveEffectiveTimeline matches backend overlap/clear precedence", () => {
+  // Dual-timestamp clip cut in the middle by a later clear-screen marker
+  const cutByClear = TC.resolveTimeline(
+    [
+      { id: 1, startMs: 0, endMs: 10000, code: "A1" },
+      { id: 2, startMs: 3000, endMs: null, code: "" },
+    ],
+    10000
+  );
+  const effClear = TC.resolveEffectiveTimeline(cutByClear, 10000);
+  assert.deepEqual(
+    effClear.map((e) => [e.id, e.startMs, e.computedEndMs, e.code]),
+    [
+      [1, 0, 3000, "A1"],
+      [2, 3000, 10000, ""],
+    ]
+  );
+  assert.deepEqual(TC.computeGapIntervals(cutByClear, 10000), [[3000, 10000]]);
+
+  // Nested overlap splits outer clip into before + inner + after segments
+  const nested = TC.resolveTimeline(
+    [
+      { id: 1, startMs: 1000, endMs: 6000, code: "A1" },
+      { id: 2, startMs: 2500, endMs: 4000, code: "B2" },
+    ],
+    8000
+  );
+  const effNested = TC.resolveEffectiveTimeline(nested, 8000);
+  assert.deepEqual(
+    effNested.map((e) => [e.id, e.startMs, e.computedEndMs, e.code]),
+    [
+      [1, 1000, 2500, "A1"],
+      [2, 2500, 4000, "B2"],
+      [1, 4000, 6000, "A1"],
+    ]
+  );
+  assert.deepEqual(TC.computeGapIntervals(nested, 8000), [[6000, 8000]]);
+});

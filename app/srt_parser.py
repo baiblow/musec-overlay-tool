@@ -33,6 +33,47 @@ _SINGLE_LINE_RE = re.compile(rf"^\s*{_TS_CORE}(?:[ \t]+(.*))?$")
 
 # Shared clear-screen keywords aligned with frontend web/app.js CLEAR_TOKENS.
 CLEAR_SCREEN_TOKENS: frozenset[str] = frozenset({"-", "空", "清屏", "clear", "none", "blank"})
+_LAYOUT_META_PREFIX = "[gvmtct-layout:"
+_VALID_LAYOUT_MODES = frozenset({"ratio", "width", "height", "box"})
+
+
+def extract_layout_meta(text: str) -> dict[str, int | float | str] | None:
+    """Extract optional `[gvmtct-layout:x=...,y=...,mode=...,ratio=...,w=...,h=...]` header metadata."""
+    lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for raw_line in lines[:20]:
+        trimmed = raw_line.strip()
+        if not (trimmed.startswith(_LAYOUT_META_PREFIX) and trimmed.endswith("]")):
+            continue
+        inner = trimmed[len(_LAYOUT_META_PREFIX) : -1]
+        snap: dict[str, int | float | str] = {}
+        for pair in inner.split(","):
+            if "=" not in pair:
+                continue
+            key, val = pair.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if key == "mode" and val in _VALID_LAYOUT_MODES:
+                snap["mode"] = val
+            elif key in ("x", "y", "w", "h"):
+                try:
+                    num = float(val)
+                except ValueError:
+                    continue
+                if math.isfinite(num):
+                    rounded = int(round(num))
+                    if key in ("w", "h") and rounded < 1:
+                        continue
+                    snap[key] = rounded
+            elif key == "ratio":
+                try:
+                    num = float(val)
+                except ValueError:
+                    continue
+                if math.isfinite(num) and num >= 0.05:
+                    snap["ratio"] = num
+        if snap:
+            return snap
+    return None
 
 
 def is_clear_code(code: str) -> bool:
@@ -287,8 +328,13 @@ def parse_srt_text(
 ) -> SrtParseResult:
     """Parse dual-timestamp (.srt) and/or single-timestamp (.lrc / plain text) timeline text."""
     normalized = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    layout_meta = extract_layout_meta(normalized)
     if not normalized.strip():
-        return SrtParseResult(events=[], warnings=["时间轴文件为空，将导出不叠加贴图的原视频。"])
+        return SrtParseResult(
+            events=[],
+            warnings=["时间轴文件为空，将导出不叠加贴图的原视频。"],
+            layout_meta=layout_meta,
+        )
 
     lines = normalized.split("\n")
     raw_entries: list[_RawEntry] = []
@@ -408,7 +454,7 @@ def parse_srt_text(
     resolved, overlap_warnings = _resolve_overlaps(filled, keep_clear_events=keep_clear_events)
     warnings.extend(single_warnings)
     warnings.extend(overlap_warnings)
-    return SrtParseResult(events=resolved, warnings=warnings)
+    return SrtParseResult(events=resolved, warnings=warnings, layout_meta=layout_meta)
 
 
 def parse_srt_bytes(
@@ -436,7 +482,11 @@ def parse_srt_bytes(
 
     result = parse_srt_text(text, default_end_ms=default_end_ms, keep_clear_events=keep_clear_events)
     if decode_warnings:
-        return SrtParseResult(events=result.events, warnings=[*decode_warnings, *result.warnings])
+        return SrtParseResult(
+            events=result.events,
+            warnings=[*decode_warnings, *result.warnings],
+            layout_meta=result.layout_meta,
+        )
     return result
 
 

@@ -166,6 +166,7 @@
   // === Constants ===
   const CLEAR_TOKENS = new Set(["-", "空", "清屏", "clear", "none", "blank"]);
   const SUPPORTED_EXTS = new Set([".gif", ".png", ".webp", ".jpg", ".jpeg"]);
+  const VIDEO_EXTS = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".ts", ".flv"]);
   const EXT_PRIORITY = { ".gif": 0, ".png": 1, ".webp": 2, ".jpg": 3, ".jpeg": 4 };
   const SKIP_DIR_NAMES = new Set(["__pycache__", "node_modules", "__macosx"]);
   const MAX_SCAN_FILES = 1000;
@@ -243,6 +244,7 @@
 
     viewportRect: { left: 0, top: 0, width: 0, height: 0, scale: 1 },
     pollTimer: null,
+    pollSeq: 0,
     lastCompletedJobId: null,
     isRendering: false,
 
@@ -367,6 +369,15 @@
 
   function hideError() {
     errorBox.classList.add("hidden");
+  }
+
+  function clearSavedTimelineTarget() {
+    state.browserSaveHandle = null;
+    if (hasPywebviewApi() && typeof window.pywebview.api.reset_saved_timeline_path === "function") {
+      try {
+        window.pywebview.api.reset_saved_timeline_path();
+      } catch (_err) {}
+    }
   }
 
   function hasPywebviewApi() {
@@ -912,7 +923,7 @@
       helpDialogTitle.textContent = "实操教程";
       addPara("只需 5 步即可完成一条视频贴图合成：", true);
       appendStepsList(helpDialogBody, [
-        ["1. 打开源视频：", "点击顶部「文件(F) → 打开源视频(O)...」，或直接把视频拖进中间画面（后台会自动缓存，换文件夹不用重传）。"],
+        ["1. 打开源视频：", "点击顶部「文件 → 打开源视频…」，或直接把视频拖进中间画面（后台会自动缓存，换文件夹不用重传）。"],
         ["2. 导入图片素材：", "在左栏「图片素材」点文件夹图标直接选整套图片文件夹（含子目录自动识别）；增删改图片后点刷新图标；补单张缺图点 ＋ 或直接拖入。"],
         ["3. 摆好贴图位置：", "直接拖动画面上的贴图框调整位置，拉右下角白芯手柄等比缩放（拖动时才显示坐标）。"],
         ["4. 导入或微调时间轴：", "左栏「时间轴来源」默认「导入文件」载入 .srt / .lrc / .txt；若没有自动标注文件，切到「手动打轴」按空格记录时间点。底部轨道支持缩放与双击/F2 编辑。"],
@@ -961,6 +972,7 @@
       const srcLabel = FFMPEG_SOURCE_LABELS[ff.source] || (ff.source || "未检测到");
       const probeSrc = (FFMPEG_SOURCE_LABELS[fp.source] || (fp.source || "未检测到")).replace("FFmpeg", "FFprobe");
       const modeLabel = h && h.mode === "packaged" ? "便携桌面版" : "本地开发模式";
+      const currentVidName = state.sourceFile ? state.sourceFile.name : state.currentVideoName;
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
         ["运行形态", modeLabel],
@@ -969,7 +981,7 @@
         ["FFmpeg 状态", ff.available ? `可用（${srcLabel}）` : "缺失"],
         ["FFprobe 状态", fp.available ? `可用（${probeSrc}）` : "缺失"],
         ["临时工作目录", (h && h.work_root) || "—"],
-        ["当前源视频", state.sourceFile ? `${state.sourceFile.name} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
+        ["当前源视频", currentVidName ? `${currentVidName} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
         ["窗口视口", `${window.innerWidth} × ${window.innerHeight}`],
       ]);
       if (topic === "ffmpeg") {
@@ -992,7 +1004,7 @@
       helpDialogTitle.textContent = "GVMTCT 帮助";
       addPara("GVMTCT（通用视频素材贴图合成工具）是一款面向本地使用的轻量视频贴图合成工作台。", true);
       appendStepsList(helpDialogBody, [
-        ["无边框一体化顶栏：", "「文件(F)」打开视频、导入素材文件夹、保存与合成；「编辑(E)」撤销与打轴；「视图(V)」主题与轨道切换；「帮助(H)」教程与环境检测。"],
+        ["无边框一体化顶栏：", "「文件」打开视频、导入素材文件夹、保存与合成；「编辑」撤销与打轴；「视图」主题与轨道切换；「帮助」教程与环境检测。"],
         ["免重传换图：", "视频选好后会在后台缓存，改选另一个图片文件夹点合成即可秒速重新导出。"],
         ["窄屏自适应：", "窗口窄于 1100px 时右栏自动折叠到画面下方，摘要横条右侧仍保留紧凑「开始合成」按钮。"],
       ]);
@@ -1240,23 +1252,33 @@
   }
 
   function serializeTimelineAsLrc(includeLayoutMeta = true) {
-    const resolved = getResolvedTimeline();
     const totalDur =
       state.videoDurationMs ||
       (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const effective = TC.resolveEffectiveTimeline(getResolvedTimeline(), totalDur);
     const lines = [];
     if (includeLayoutMeta) {
       lines.push(formatLayoutMetaLine());
     }
-    for (let i = 0; i < resolved.length; i++) {
-      const ev = resolved[i];
+    let lastClearMs = -1;
+    for (let i = 0; i < effective.length; i++) {
+      const ev = effective[i];
+      if (!ev.code) {
+        if (ev.startMs !== lastClearMs) {
+          lines.push(`${formatLrcTag(ev.startMs)}`);
+          lastClearMs = ev.startMs;
+        }
+        continue;
+      }
       lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
-      if (ev.code && ev.endMs != null) {
-        const next = resolved[i + 1];
-        const needsClearBeforeNext = next && ev.endMs < next.startMs;
-        const needsClearAtTail = !next && (totalDur == null || ev.endMs < totalDur);
+      lastClearMs = -1;
+      if (ev.computedEndMs != null) {
+        const next = effective[i + 1];
+        const needsClearBeforeNext = next && ev.computedEndMs < next.startMs;
+        const needsClearAtTail = !next && (totalDur == null || ev.computedEndMs < totalDur);
         if (needsClearBeforeNext || needsClearAtTail) {
-          lines.push(`${formatLrcTag(ev.endMs)}`);
+          lines.push(`${formatLrcTag(ev.computedEndMs)}`);
+          lastClearMs = ev.computedEndMs;
         }
       }
     }
@@ -1264,10 +1286,13 @@
   }
 
   function serializeTimelineAsSrt() {
-    const resolved = getResolvedTimeline();
+    const totalDur =
+      state.videoDurationMs ||
+      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const effective = TC.resolveEffectiveTimeline(getResolvedTimeline(), totalDur);
     const blocks = [];
     let num = 1;
-    for (const ev of resolved) {
+    for (const ev of effective) {
       if (!ev.code) continue;
       const endMs = ev.computedEndMs != null ? ev.computedEndMs : ev.startMs + 1000;
       if (endMs <= ev.startMs) continue;
@@ -3296,7 +3321,8 @@
     const activeId = active ? String(active.entry.id) : null;
     state.activeClipId = activeId;
 
-    for (const ev of resolved) {
+    const effectiveClips = TC.resolveEffectiveTimeline(resolved, totalMs);
+    for (const ev of effectiveClips) {
       if (!ev.code) continue;
       const endMs = ev.computedEndMs != null ? ev.computedEndMs : totalMs;
       const leftPx = (ev.startMs / 1000) * pps;
@@ -3976,6 +4002,7 @@
   clearTimelineBtn.addEventListener("click", () => {
     if (state.timeline.length > 0) pushTimelineUndoSnapshot();
     state.timeline = [];
+    clearSavedTimelineTarget();
     invalidateTimelineCache();
     setDirtyFlag("timeline", true);
     state.queueCursor = 0;
@@ -4032,8 +4059,8 @@
       }));
       const ext = fileExt(file.name);
       state.preferredSaveFormat = ext === ".srt" ? "srt" : "lrc";
-      state.browserSaveHandle = null;
-      const metaLayout = parseLayoutMetaFromText(rawText);
+      clearSavedTimelineTarget();
+      const metaLayout = (data && data.layout_meta) || parseLayoutMetaFromText(rawText);
       if (metaLayout) {
         applyLayoutSnapshot(metaLayout);
         setDirtyFlag("layout", false);
@@ -4087,16 +4114,20 @@
   }
 
   function clearPolling() {
+    state.pollSeq += 1;
     if (state.pollTimer !== null) {
-      clearInterval(state.pollTimer);
+      clearTimeout(state.pollTimer);
       state.pollTimer = null;
     }
   }
 
-  async function pollJob(jobId) {
+  async function pollJob(jobId, pollSeq) {
+    if (pollSeq !== state.pollSeq) return;
     try {
       const resp = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (pollSeq !== state.pollSeq) return;
       const data = await safeReadJson(resp);
+      if (pollSeq !== state.pollSeq) return;
       if (!resp.ok) {
         clearPolling();
         state.isRendering = false;
@@ -4130,8 +4161,11 @@
         syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         showError(data.error || "视频合成失败");
+      } else if (state.isRendering && pollSeq === state.pollSeq) {
+        state.pollTimer = setTimeout(() => pollJob(jobId, pollSeq), 450);
       }
     } catch (err) {
+      if (pollSeq !== state.pollSeq) return;
       clearPolling();
       state.isRendering = false;
       syncDirtyStateToDesktop();
@@ -4196,13 +4230,18 @@
           fd.append("assets", item.file, item.filename);
         }
       } else {
-        // Browser mode: upload only winning non-excluded files so preview and render stay 100% identical
+        // Browser mode: upload only winning, non-excluded assets actually referenced by the timeline.
+        const referencedNorm = new Set(
+          state.timeline
+            .map((ev) => (isClearToken(ev.code) ? "" : normCode(ev.code)))
+            .filter(Boolean)
+        );
         const merged = new Map();
         for (const [k, item] of state.browserFolderFiles.entries()) {
-          if (!state.excludedCodes.has(k)) merged.set(k, item);
+          if (!state.excludedCodes.has(k) && referencedNorm.has(k)) merged.set(k, item);
         }
         for (const [k, item] of state.extraAddedFiles.entries()) {
-          merged.set(k, item);
+          if (referencedNorm.has(k)) merged.set(k, item);
         }
         for (const item of merged.values()) {
           fd.append("assets", item.file, item.filename);
@@ -4250,10 +4289,8 @@
         return;
       }
       statusText.textContent = `任务已启动（编号 ${data.job_id}），正在合成…`;
-      await pollJob(data.job_id);
-      if (state.isRendering) {
-        state.pollTimer = setInterval(() => pollJob(data.job_id), 450);
-      }
+      const activePollSeq = ++state.pollSeq;
+      await pollJob(data.job_id, activePollSeq);
     } catch (err) {
       state.isRendering = false;
       syncDirtyStateToDesktop();
@@ -4336,8 +4373,14 @@
     e.preventDefault();
     videoStage.classList.remove("drag-over");
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file && (!file.type || file.type.startsWith("video/"))) {
+    if (!file) return;
+    const isVideoFile =
+      (file.type && file.type.startsWith("video/")) || VIDEO_EXTS.has(fileExt(file.name));
+    if (isVideoFile) {
+      hideError();
       handleVideoSelected(file);
+    } else {
+      showError(`不支持将「${file.name}」作为源视频导入，请拖入 MP4 / MOV / MKV / WebM / AVI 等视频文件。`);
     }
   });
 

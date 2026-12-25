@@ -185,13 +185,62 @@
     return result;
   }
 
-  function computeGapIntervals(resolved, totalMs) {
+  function resolveEffectiveTimeline(resolved, totalMs) {
     const list = Array.isArray(resolved) ? resolved : [];
     if (list.length === 0) return [];
+    const hasTotal = typeof totalMs === "number" && Number.isFinite(totalMs) && totalMs > 0;
+    const endVal = (v) => (v == null ? Infinity : v);
+    let effective = [];
+
+    for (const raw of list) {
+      const incStart = Math.max(0, Number(raw.startMs) || 0);
+      const incEnd = raw.computedEndMs != null ? Number(raw.computedEndMs) : hasTotal ? totalMs : null;
+      const incEndNum = endVal(incEnd);
+      if (incEndNum <= incStart) continue;
+
+      const nextList = [];
+      for (const ex of effective) {
+        const exStart = ex.startMs;
+        const exEndNum = endVal(ex.computedEndMs);
+        if (exEndNum <= incStart || exStart >= incEndNum) {
+          nextList.push(ex);
+          continue;
+        }
+        if (exStart < incStart) {
+          nextList.push({
+            ...ex,
+            startMs: exStart,
+            computedEndMs: incStart,
+            endMs: ex.endMs != null ? Math.min(ex.endMs, incStart) : ex.endMs,
+          });
+        }
+        if (incEnd != null && exEndNum > incEndNum) {
+          nextList.push({
+            ...ex,
+            startMs: incEnd,
+            computedEndMs: ex.computedEndMs,
+          });
+        }
+      }
+      nextList.push({
+        ...raw,
+        startMs: incStart,
+        computedEndMs: incEnd,
+      });
+      nextList.sort((a, b) => a.startMs - b.startMs || endVal(a.computedEndMs) - endVal(b.computedEndMs));
+      effective = nextList;
+    }
+
+    return effective;
+  }
+
+  function computeGapIntervals(resolved, totalMs) {
+    const effective = resolveEffectiveTimeline(resolved, totalMs);
+    if (effective.length === 0) return [];
     const clipIntervals = [];
     const rawGapIntervals = [];
 
-    for (const ev of list) {
+    for (const ev of effective) {
       const endMs = ev.computedEndMs != null ? ev.computedEndMs : totalMs;
       if (ev.code) {
         clipIntervals.push([ev.startMs, Math.max(ev.startMs, endMs)]);
@@ -206,9 +255,9 @@
         rawGapIntervals.push([mergedClips[i][1], mergedClips[i + 1][0]]);
       }
     }
-    const lastEv = list[list.length - 1];
-    if (lastEv && lastEv.code && lastEv.endMs != null && lastEv.endMs < totalMs) {
-      rawGapIntervals.push([lastEv.endMs, totalMs]);
+    const lastClipEnd = mergedClips.length > 0 ? mergedClips[mergedClips.length - 1][1] : null;
+    if (lastClipEnd != null && lastClipEnd < totalMs) {
+      rawGapIntervals.push([lastClipEnd, totalMs]);
     }
 
     return subtractIntervals(mergeIntervals(rawGapIntervals), mergedClips);
@@ -242,6 +291,7 @@
     computeVisibleTickRange,
     mergeIntervals,
     subtractIntervals,
+    resolveEffectiveTimeline,
     computeGapIntervals,
     clipColorIndex,
   };

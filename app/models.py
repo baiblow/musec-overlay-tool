@@ -35,6 +35,7 @@ class SrtParseResult:
 
     events: list[TimelineEvent] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    layout_meta: dict[str, int | float | str] | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,7 @@ class VideoInfo:
     rotation: int = 0
     video_start_offset_sec: float = 0.0
     audio_duration_ms: int | None = None
+    video_stream_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,9 @@ class VideoSession:
     info: VideoInfo
     created_at: float
     source_kind: Literal["cached", "external"] = "cached"
+    file_size: int | None = None
+    file_mtime_ns: int | None = None
+    content_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,9 @@ class AssetFolderSession:
     folder_name: str
     root_path: Path
     last_accessed: float
+    revision: str = ""
+    cached_mapping: dict[str, Path] = field(default_factory=dict)
+    cached_scanned: bool = False
 
 
 @dataclass
