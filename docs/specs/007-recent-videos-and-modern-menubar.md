@@ -1,6 +1,6 @@
 # Spec 007: 左栏折叠「历史视频」与现代化菜单栏升级
 
-- **状态**: Implemented（40/40 pytest 与 JS 单测通过，待关闭运行中 PID 37680 后重编 `GVMTCT.exe`）
+- **状态**: Verified（40/40 pytest 与 JS 单测通过，新版 `dist\GVMTCT\GVMTCT.exe` 编译与冒烟验证通过）
 - **关联红线**: C0（通用性）, C5（路径安全与容错）, C6（核心解耦与可写工作目录隔离）
 
 ---

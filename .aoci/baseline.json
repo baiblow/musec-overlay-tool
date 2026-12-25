@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-24T14:54:57Z",
-  "updated_at": "2026-12-25T13:04:40Z",
+  "updated_at": "2026-12-25T13:08:38Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "293a454126983e54588a5f8d1d88985952d35bc7cbb65aacee974b559446e6c2",
-      "size": 15367,
-      "normalized_sha256": "293a454126983e54588a5f8d1d88985952d35bc7cbb65aacee974b559446e6c2"
+      "sha256": "a39f4ce9baf3924a21ab891a97cd4b297e1e1df985cae7782196a5a3a9d5b561",
+      "size": 15345,
+      "normalized_sha256": "a39f4ce9baf3924a21ab891a97cd4b297e1e1df985cae7782196a5a3a9d5b561"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -170,9 +170,9 @@
     },
     "docs/specs/007-recent-videos-and-modern-menubar.md": {
       "role": "index",
-      "sha256": "f59ef58ed23a00574500ae1855fa597a83e31d6100d10a4d115ea16467f934b7",
-      "size": 5045,
-      "normalized_sha256": "f59ef58ed23a00574500ae1855fa597a83e31d6100d10a4d115ea16467f934b7"
+      "sha256": "c344d390292418c07c912c02f4a8ed837354c5643ea7c538fd32e7ef317c68b8",
+      "size": 5050,
+      "normalized_sha256": "c344d390292418c07c912c02f4a8ed837354c5643ea7c538fd32e7ef317c68b8"
     },
     "packaging/build_portable.py": {
       "role": "index",
