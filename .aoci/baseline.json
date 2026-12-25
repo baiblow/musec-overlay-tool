@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-24T14:54:57Z",
-  "updated_at": "2026-12-25T16:25:35Z",
+  "updated_at": "2026-12-25T17:07:42Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -23,9 +23,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "62f8f162e5e17379919adb66b0e9e8603395b4c500b8de292da5863aea5522e7",
-      "size": 16547,
-      "normalized_sha256": "62f8f162e5e17379919adb66b0e9e8603395b4c500b8de292da5863aea5522e7"
+      "sha256": "b9fc1f34a5221488a7cf2d191c251b89d244bbf6ed597bac068070419d9d862c",
+      "size": 17269,
+      "normalized_sha256": "b9fc1f34a5221488a7cf2d191c251b89d244bbf6ed597bac068070419d9d862c"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -180,11 +180,17 @@
       "size": 6312,
       "normalized_sha256": "2bee1586612e04112ff712f9142c0c8f34a68a9cd416f541193cfa3c06e2a24e"
     },
+    "docs/specs/009-native-window-animations.md": {
+      "role": "index",
+      "sha256": "7d6f7d2799f8d61c784d36f4850297d112b66a535d4de09b811eb202840aaf29",
+      "size": 7414,
+      "normalized_sha256": "7d6f7d2799f8d61c784d36f4850297d112b66a535d4de09b811eb202840aaf29"
+    },
     "packaging/build_portable.py": {
       "role": "index",
-      "sha256": "ef9b710f5a70b156b3ccccc8bed73e7c4183a01799b1876c4e5cdf67d4448717",
-      "size": 9303,
-      "normalized_sha256": "ef9b710f5a70b156b3ccccc8bed73e7c4183a01799b1876c4e5cdf67d4448717"
+      "sha256": "27e669d51924965788061ac20e333bb2d454c7f7ec05340333477037231d3cb8",
+      "size": 9433,
+      "normalized_sha256": "27e669d51924965788061ac20e333bb2d454c7f7ec05340333477037231d3cb8"
     },
     "packaging/generate_icon.py": {
       "role": "index",
@@ -230,9 +236,9 @@
     },
     "run.py": {
       "role": "index",
-      "sha256": "f23e322946f5acfd6df5aa945d399e07c6e2a1b6ce59769c59b41fe32a0db5b8",
-      "size": 32901,
-      "normalized_sha256": "f23e322946f5acfd6df5aa945d399e07c6e2a1b6ce59769c59b41fe32a0db5b8"
+      "sha256": "a3e95ee37de4be227097897b3f3626cef922b2382a6905424c23ce9848e99a9b",
+      "size": 58436,
+      "normalized_sha256": "a3e95ee37de4be227097897b3f3626cef922b2382a6905424c23ce9848e99a9b"
     },
     "tests/js/timeline_core.test.js": {
       "role": "observe",
@@ -266,9 +272,9 @@
     },
     "tests/test_batch5_launcher.py": {
       "role": "observe",
-      "sha256": "9dbfbce917d4538ecba051d07e74cf3f760ab05ea6b1c28fdc12172730d2483b",
-      "size": 6606,
-      "normalized_sha256": "9dbfbce917d4538ecba051d07e74cf3f760ab05ea6b1c28fdc12172730d2483b"
+      "sha256": "fd35ae7f320554de14687fb3de030e2ec6872c7c152554dc1503acd3515e6717",
+      "size": 15370,
+      "normalized_sha256": "fd35ae7f320554de14687fb3de030e2ec6872c7c152554dc1503acd3515e6717"
     },
     "tests/test_edge_pitfalls.py": {
       "role": "observe",
@@ -308,9 +314,9 @@
     },
     "web/app.js": {
       "role": "index",
-      "sha256": "22cb89b261d59b6806f0b1743e1113d45ab372b65dcddbdca0924bd4e8c21746",
-      "size": 169352,
-      "normalized_sha256": "22cb89b261d59b6806f0b1743e1113d45ab372b65dcddbdca0924bd4e8c21746"
+      "sha256": "53e30e0be7a036183bdbc0643d36e497f5a475aeaa92a7672f789477b0ef7ba8",
+      "size": 169799,
+      "normalized_sha256": "53e30e0be7a036183bdbc0643d36e497f5a475aeaa92a7672f789477b0ef7ba8"
     },
     "web/index.html": {
       "role": "index",

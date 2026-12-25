@@ -84,36 +84,501 @@ def _normalize_dialog_path(result: object) -> str | None:
     return None
 
 
+_LRESULT = ctypes.c_ssize_t
+_UINT_PTR = ctypes.c_size_t
+_DWORD_PTR = ctypes.c_size_t
+
+_WM_WINDOWPOSCHANGING = 0x0046
+_WM_NCDESTROY = 0x0082
+_WM_NCCALCSIZE = 0x0083
+_WM_NCACTIVATE = 0x0086
+
+_GWL_STYLE = -16
+_WS_CAPTION = 0x00C00000
+_WS_THICKFRAME = 0x00040000
+_WS_SYSMENU = 0x00080000
+_WS_MINIMIZEBOX = 0x00020000
+_WS_MAXIMIZEBOX = 0x00010000
+_WS_NATIVE_FRAME_BITS = (
+    _WS_CAPTION | _WS_THICKFRAME | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX
+)
+
+_SW_SHOWNORMAL = 1
+_SW_MAXIMIZE = 3
+_SW_MINIMIZE = 6
+_SW_RESTORE = 9
+
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+
+_SM_SWAPBUTTON = 23
+_SM_CXSIZEFRAME = 32
+_SM_CYSIZEFRAME = 33
+_SM_CXPADDEDBORDER = 92
+
+_DWMWA_NCRENDERING_POLICY = 2
+_DWMNCRP_ENABLED = 2
+_DWMWA_TRANSITIONS_FORCEDISABLED = 3
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWCP_ROUND = 2
+_DWMWA_BORDER_COLOR = 34
+_DWMWA_SYSTEMBACKDROP_TYPE = 38
+_DWMSBT_NONE = 1
+
+_DWM_BORDER_COLOR_DARK = 0x003C322E   # #2e323c in Win32 BGR COLORREF
+_DWM_BORDER_COLOR_LIGHT = 0x00DCD2CB  # #cbd2dc in Win32 BGR COLORREF
+
+_ABM_GETSTATE = 0x00000004
+_ABM_GETTASKBARPOS = 0x00000005
+_ABM_GETAUTOHIDEBAREX = 0x0000000B
+_ABS_AUTOHIDE = 0x00000001
+_ABE_LEFT = 0
+_ABE_TOP = 1
+_ABE_RIGHT = 2
+_ABE_BOTTOM = 3
+_MONITOR_DEFAULTTONEAREST = 2
+
+
+class _NCCALCSIZE_PARAMS(ctypes.Structure):
+    _fields_ = [
+        ("rgrc", wintypes.RECT * 3),
+        ("lppos", ctypes.c_void_p),
+    ]
+
+
+class _WINDOWPOS(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("hwndInsertAfter", wintypes.HWND),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("cx", ctypes.c_int),
+        ("cy", ctypes.c_int),
+        ("flags", wintypes.UINT),
+    ]
+
+
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", wintypes.RECT),
+    ]
+
+
+class _MARGINS(ctypes.Structure):
+    _fields_ = [
+        ("cxLeftWidth", ctypes.c_int),
+        ("cxRightWidth", ctypes.c_int),
+        ("cyTopHeight", ctypes.c_int),
+        ("cyBottomHeight", ctypes.c_int),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+class _APPBARDATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uCallbackMessage", wintypes.UINT),
+        ("uEdge", wintypes.UINT),
+        ("rc", wintypes.RECT),
+        ("lParam", wintypes.LPARAM),
+    ]
+
+
+_SUBCLASSPROC = (
+    ctypes.WINFUNCTYPE(
+        _LRESULT,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        _UINT_PTR,
+        _DWORD_PTR,
+    )
+    if hasattr(ctypes, "WINFUNCTYPE")
+    else None
+)
+
+
+class _Win32ApiBundle:
+    """Isolated 64-bit-safe Win32 DLL bindings (never mutates shared ctypes.windll argtypes)."""
+
+    def __init__(self) -> None:
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
+        self.dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        self.shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+        u32 = self.user32
+        u32.IsZoomed.argtypes = [wintypes.HWND]
+        u32.IsZoomed.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.ShowWindow.restype = wintypes.BOOL
+        u32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        u32.SetWindowPos.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
+        u32.GetWindowPlacement.restype = wintypes.BOOL
+        u32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
+        u32.SetWindowPlacement.restype = wintypes.BOOL
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        u32.GetCursorPos.restype = wintypes.BOOL
+        u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u32.GetAsyncKeyState.restype = ctypes.c_short
+        u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u32.MonitorFromWindow.restype = wintypes.HANDLE
+        u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+
+        self.get_window_long_ptr = getattr(u32, "GetWindowLongPtrW", None) or u32.GetWindowLongW
+        self.get_window_long_ptr.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.get_window_long_ptr.restype = ctypes.c_ssize_t
+
+        self.set_window_long_ptr = getattr(u32, "SetWindowLongPtrW", None) or u32.SetWindowLongW
+        self.set_window_long_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        self.set_window_long_ptr.restype = ctypes.c_ssize_t
+
+        self.get_dpi_for_window = getattr(u32, "GetDpiForWindow", None)
+        if self.get_dpi_for_window is not None:
+            self.get_dpi_for_window.argtypes = [wintypes.HWND]
+            self.get_dpi_for_window.restype = wintypes.UINT
+
+        self.get_system_metrics_for_dpi = getattr(u32, "GetSystemMetricsForDpi", None)
+        if self.get_system_metrics_for_dpi is not None:
+            self.get_system_metrics_for_dpi.argtypes = [ctypes.c_int, wintypes.UINT]
+            self.get_system_metrics_for_dpi.restype = ctypes.c_int
+
+        c32 = self.comctl32
+        if _SUBCLASSPROC is not None:
+            c32.SetWindowSubclass.argtypes = [wintypes.HWND, _SUBCLASSPROC, _UINT_PTR, _DWORD_PTR]
+            c32.SetWindowSubclass.restype = wintypes.BOOL
+            c32.RemoveWindowSubclass.argtypes = [wintypes.HWND, _SUBCLASSPROC, _UINT_PTR]
+            c32.RemoveWindowSubclass.restype = wintypes.BOOL
+        c32.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        c32.DefSubclassProc.restype = _LRESULT
+
+        dwm = self.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+        dwm.DwmExtendFrameIntoClientArea.argtypes = [wintypes.HWND, ctypes.POINTER(_MARGINS)]
+        dwm.DwmExtendFrameIntoClientArea.restype = ctypes.c_long
+
+        sh32 = self.shell32
+        sh32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA)]
+        sh32.SHAppBarMessage.restype = _UINT_PTR
+
+
+_WIN32_API_CACHE: _Win32ApiBundle | None = None
+
+
+def _get_win32_api() -> _Win32ApiBundle | None:
+    global _WIN32_API_CACHE
+    if sys.platform != "win32":
+        return None
+    if _WIN32_API_CACHE is None:
+        try:
+            _WIN32_API_CACHE = _Win32ApiBundle()
+        except Exception:
+            return None
+    return _WIN32_API_CACHE
+
+
 def _get_cursor_pos() -> tuple[int, int]:
     pt = wintypes.POINT()
-    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+    api = _get_win32_api()
+    if api is not None:
+        api.user32.GetCursorPos(ctypes.byref(pt))
+    else:
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
     return int(pt.x), int(pt.y)
 
 
 def _get_window_rect(hwnd: int) -> tuple[int, int, int, int]:
     rect = wintypes.RECT()
-    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    api = _get_win32_api()
+    if api is not None:
+        api.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    else:
+        ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
     return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
 
 
 def _is_primary_mouse_down() -> bool:
-    swapped = bool(ctypes.windll.user32.GetSystemMetrics(23))  # SM_SWAPBUTTON
+    api = _get_win32_api()
+    u32 = api.user32 if api is not None else ctypes.windll.user32
+    swapped = bool(u32.GetSystemMetrics(_SM_SWAPBUTTON))
     vk = 0x02 if swapped else 0x01  # VK_RBUTTON : VK_LBUTTON
-    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    return bool(u32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def _set_window_pos_no_zorder(hwnd: int, x: int, y: int, w: int, h: int) -> None:
-    swp_nozorder = 0x0004
-    swp_noactivate = 0x0010
-    ctypes.windll.user32.SetWindowPos(
+    api = _get_win32_api()
+    u32 = api.user32 if api is not None else ctypes.windll.user32
+    u32.SetWindowPos(
         hwnd,
         0,
         int(x),
         int(y),
         int(w),
         int(h),
-        swp_nozorder | swp_noactivate,
+        _SWP_NOZORDER | _SWP_NOACTIVATE,
     )
+
+
+def _is_window_zoomed(hwnd: int) -> bool:
+    api = _get_win32_api()
+    if api is None:
+        return False
+    try:
+        return bool(api.user32.IsZoomed(hwnd))
+    except Exception:
+        return False
+
+
+def _show_window(hwnd: int, cmd: int) -> bool:
+    api = _get_win32_api()
+    if api is None:
+        return False
+    try:
+        return bool(api.user32.ShowWindow(hwnd, int(cmd)))
+    except Exception:
+        return False
+
+
+def _get_window_normal_size(hwnd: int) -> tuple[int, int] | None:
+    api = _get_win32_api()
+    if api is None:
+        return None
+    try:
+        wp = _WINDOWPLACEMENT()
+        wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
+        if not api.user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            return None
+        w = int(wp.rcNormalPosition.right - wp.rcNormalPosition.left)
+        h = int(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top)
+        if w > 100 and h > 100:
+            return w, h
+    except Exception:
+        pass
+    return None
+
+
+def _get_window_frame_inset(hwnd: int) -> tuple[int, int]:
+    """Query DPI-scaled resize frame + padded border thickness for maximized WM_NCCALCSIZE inset."""
+    api = _get_win32_api()
+    if api is None:
+        return 8, 8
+    dpi = 96
+    try:
+        if api.get_dpi_for_window is not None:
+            detected = int(api.get_dpi_for_window(hwnd))
+            if detected > 0:
+                dpi = detected
+    except Exception:
+        dpi = 96
+
+    try:
+        if api.get_system_metrics_for_dpi is not None:
+            pad = int(api.get_system_metrics_for_dpi(_SM_CXPADDEDBORDER, dpi))
+            fx = int(api.get_system_metrics_for_dpi(_SM_CXSIZEFRAME, dpi)) + pad
+            fy = int(api.get_system_metrics_for_dpi(_SM_CYSIZEFRAME, dpi)) + pad
+            return max(0, fx), max(0, fy)
+    except Exception:
+        pass
+
+    try:
+        pad = int(api.user32.GetSystemMetrics(_SM_CXPADDEDBORDER))
+        fx = int(api.user32.GetSystemMetrics(_SM_CXSIZEFRAME)) + pad
+        fy = int(api.user32.GetSystemMetrics(_SM_CYSIZEFRAME)) + pad
+        return max(0, fx), max(0, fy)
+    except Exception:
+        return 8, 8
+
+
+def _detect_autohide_taskbar_edge(hwnd: int) -> int | None:
+    """Return ABE_* edge (0..3) when hwnd's monitor has an auto-hide taskbar covering full work area."""
+    api = _get_win32_api()
+    if api is None:
+        return None
+    try:
+        hmon = api.user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return None
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not api.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return None
+        mon = mi.rcMonitor
+        wrk = mi.rcWork
+        if (
+            mon.left != wrk.left
+            or mon.top != wrk.top
+            or mon.right != wrk.right
+            or mon.bottom != wrk.bottom
+        ):
+            return None
+
+        # Prefer per-monitor auto-hide taskbar detection (handles multi-monitor taskbars accurately).
+        for edge in (_ABE_BOTTOM, _ABE_TOP, _ABE_LEFT, _ABE_RIGHT):
+            abd = _APPBARDATA()
+            abd.cbSize = ctypes.sizeof(_APPBARDATA)
+            abd.uEdge = edge
+            abd.rc = mon
+            if api.shell32.SHAppBarMessage(_ABM_GETAUTOHIDEBAREX, ctypes.byref(abd)):
+                return edge
+
+        # Fallback for older Windows builds: global auto-hide state + primary taskbar edge.
+        abd_state = _APPBARDATA()
+        abd_state.cbSize = ctypes.sizeof(_APPBARDATA)
+        tb_state = int(api.shell32.SHAppBarMessage(_ABM_GETSTATE, ctypes.byref(abd_state)))
+        if tb_state & _ABS_AUTOHIDE:
+            abd_pos = _APPBARDATA()
+            abd_pos.cbSize = ctypes.sizeof(_APPBARDATA)
+            if api.shell32.SHAppBarMessage(_ABM_GETTASKBARPOS, ctypes.byref(abd_pos)):
+                edge = int(abd_pos.uEdge)
+                if edge in (_ABE_LEFT, _ABE_TOP, _ABE_RIGHT, _ABE_BOTTOM):
+                    tb = abd_pos.rc
+                    intersects = (
+                        tb.right > mon.left
+                        and tb.left < mon.right
+                        and tb.bottom > mon.top
+                        and tb.top < mon.bottom
+                    )
+                    if intersects:
+                        return edge
+    except Exception:
+        pass
+    return None
+
+
+def _compute_maximized_inset_rect(
+    rect: tuple[int, int, int, int],
+    frame_x: int,
+    frame_y: int,
+    autohide_edge: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Inset maximized WM_NCCALCSIZE rect by DPI frame thickness plus 1px for an auto-hide taskbar edge."""
+    left, top, right, bottom = (int(v) for v in rect)
+    fx = max(0, int(frame_x))
+    fy = max(0, int(frame_y))
+    l = left + fx
+    t = top + fy
+    r = right - fx
+    b = bottom - fy
+    if autohide_edge == _ABE_LEFT:
+        l += 1
+    elif autohide_edge == _ABE_TOP:
+        t += 1
+    elif autohide_edge == _ABE_RIGHT:
+        r -= 1
+    elif autohide_edge == _ABE_BOTTOM:
+        b -= 1
+    if r <= l:
+        r = l + 1
+    if b <= t:
+        b = t + 1
+    return l, t, r, b
+
+
+def _compute_drag_restore_bounds(
+    cursor_x: int,
+    cursor_y: int,
+    ratio_x: float,
+    normal_w: int,
+    normal_h: int,
+    work_area: tuple[int, int, int, int] | None,
+) -> tuple[int, int, int, int]:
+    """Compute restored window bounds under the cursor, supporting negative-Y upper displays."""
+    w = max(480, int(normal_w))
+    h = max(360, int(normal_h))
+    try:
+        ratio = max(0.05, min(0.95, float(ratio_x)))
+    except (TypeError, ValueError):
+        ratio = 0.5
+    new_left = int(round(int(cursor_x) - w * ratio))
+    wa_top = int(work_area[1]) if work_area is not None else None
+    new_top = _compute_restore_top_from_maximize(cursor_y, wa_top)
+    if work_area is not None:
+        _wa_x, wa_y, _wa_w, wa_h = (int(v) for v in work_area)
+        max_top = wa_y + max(0, wa_h - 48)
+        new_top = max(wa_y, min(new_top, max_top))
+    return new_left, new_top, w, h
+
+
+def _set_dwm_transitions_disabled(hwnd: int, disabled: bool) -> None:
+    api = _get_win32_api()
+    if api is None:
+        return
+    try:
+        val = ctypes.c_int(1 if disabled else 0)
+        api.dwmapi.DwmSetWindowAttribute(
+            hwnd,
+            _DWMWA_TRANSITIONS_FORCEDISABLED,
+            ctypes.byref(val),
+            ctypes.sizeof(val),
+        )
+    except Exception:
+        pass
+
+
+def _apply_dwm_chrome_style(hwnd: int, is_dark: bool, *, extend_frame: bool = False) -> bool:
+    """Apply Win11 DWM dark mode, rounded corners, and themed border color (Win10 safe)."""
+    api = _get_win32_api()
+    if api is None or not hwnd:
+        return False
+    ok = False
+    if extend_frame:
+        try:
+            margins = _MARGINS(1, 1, 1, 1)
+            api.dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+        except Exception:
+            pass
+    attrs = (
+        (_DWMWA_NCRENDERING_POLICY, _DWMNCRP_ENABLED),
+        (_DWMWA_USE_IMMERSIVE_DARK_MODE, 1 if is_dark else 0),
+        (_DWMWA_WINDOW_CORNER_PREFERENCE, _DWMWCP_ROUND),
+        (_DWMWA_BORDER_COLOR, _DWM_BORDER_COLOR_DARK if is_dark else _DWM_BORDER_COLOR_LIGHT),
+        (_DWMWA_SYSTEMBACKDROP_TYPE, _DWMSBT_NONE),
+    )
+    for attr_id, attr_val in attrs:
+        try:
+            cval = ctypes.c_int(attr_val)
+            hr = int(api.dwmapi.DwmSetWindowAttribute(hwnd, attr_id, ctypes.byref(cval), ctypes.sizeof(cval)))
+            if hr == 0:
+                ok = True
+        except Exception:
+            pass
+    return ok
 
 
 def _choose_timeline_content(dest: Path, lrc_content: str, srt_content: str | None) -> str:
@@ -157,6 +622,13 @@ class DesktopApi:
         self._cached_min_size: tuple[int, int] = (960, 680)
         self._pointer_loop_active = False
         self._applying_bounds = False
+        self._native_chrome_enabled = False
+        self._is_dark_theme = True
+        self._subclass_proc_ref = None
+        self._subclass_id = 1001
+        self._subclass_hwnd: int | None = None
+        self._pending_drag_restore_rect: tuple[int, int, int, int] | None = None
+        self._resize_handler_attached = False
         self._last_saved_timeline_path: Path | None = None
         self._dirty_state = {
             "timelineDirty": False,
@@ -298,47 +770,160 @@ class DesktopApi:
         self._invoke_ui(_do)
         return result_holder["maximized"]
 
-    def on_window_shown(self) -> None:
-        """Cache HWND/min-size on UI thread and attach WinForms Resize guard for taskbar-safe maximize."""
-        if sys.platform != "win32":
-            return
-        form = self._get_native_form()
-        if form is None:
-            return
-
-        def _cache_ui_metrics() -> None:
-            handle = getattr(form, "Handle", None)
-            if handle is not None:
+    def _cache_form_metrics_on_ui(self, form) -> int | None:
+        handle = getattr(form, "Handle", None)
+        hwnd: int | None = None
+        if handle is not None:
+            try:
+                hwnd = int(handle.ToInt64())
+            except Exception:
                 try:
-                    self._cached_hwnd = int(handle.ToInt64())
+                    hwnd = int(handle.ToInt32())
                 except Exception:
-                    try:
-                        self._cached_hwnd = int(handle.ToInt32())
-                    except Exception:
-                        pass
-            min_size = getattr(form, "MinimumSize", None)
-            if min_size is not None:
+                    hwnd = None
+        if hwnd:
+            self._cached_hwnd = hwnd
+        min_size = getattr(form, "MinimumSize", None)
+        if min_size is not None:
+            try:
+                self._cached_min_size = (
+                    max(480, int(min_size.Width)),
+                    max(360, int(min_size.Height)),
+                )
+            except Exception:
+                pass
+        return hwnd
+
+    def _build_subclass_proc(self, win32_api: _Win32ApiBundle):
+        assert _SUBCLASSPROC is not None
+
+        def _proc(hwnd: int, msg: int, wparam: int, lparam: int, uid: int, _ref_data: int) -> int:
+            try:
+                if msg == _WM_WINDOWPOSCHANGING and self._pending_drag_restore_rect is not None and lparam:
+                    pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+                    tx, ty, tw, th = self._pending_drag_restore_rect
+                    if not (pos.flags & _SWP_NOMOVE):
+                        pos.x = tx
+                        pos.y = ty
+                    if not (pos.flags & _SWP_NOSIZE):
+                        pos.cx = tw
+                        pos.cy = th
+                elif msg == _WM_NCCALCSIZE and wparam and lparam:
+                    if win32_api.user32.IsZoomed(hwnd):
+                        params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+                        r = params.rgrc[0]
+                        fx, fy = _get_window_frame_inset(hwnd)
+                        edge = _detect_autohide_taskbar_edge(hwnd)
+                        nl, nt, nr, nb = _compute_maximized_inset_rect(
+                            (r.left, r.top, r.right, r.bottom),
+                            fx,
+                            fy,
+                            autohide_edge=edge,
+                        )
+                        r.left, r.top, r.right, r.bottom = nl, nt, nr, nb
+                    return 0
+                elif msg == _WM_NCACTIVATE:
+                    # Keep WinForms focus events & Win11 DWM border updates while suppressing
+                    # classic non-client white caption repaints via lParam = -1.
+                    if not win32_api.user32.IsIconic(hwnd):
+                        return int(win32_api.comctl32.DefSubclassProc(hwnd, msg, wparam, -1))
+                elif msg == _WM_NCDESTROY:
+                    self._native_chrome_enabled = False
+                    self._subclass_hwnd = None
+                    if self._subclass_proc_ref is not None:
+                        try:
+                            win32_api.comctl32.RemoveWindowSubclass(hwnd, self._subclass_proc_ref, uid)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            return int(win32_api.comctl32.DefSubclassProc(hwnd, msg, wparam, lparam))
+
+        return _SUBCLASSPROC(_proc)
+
+    def _install_native_window_chrome(self, form) -> bool:
+        """Enable Win32 native frame bits + zero-caption subclass on a FormBorderStyle.None window."""
+        if sys.platform != "win32" or _SUBCLASSPROC is None:
+            return False
+        win32_api = _get_win32_api()
+        if win32_api is None:
+            return False
+        hwnd = self._cache_form_metrics_on_ui(form)
+        if not hwnd:
+            return False
+        if self._native_chrome_enabled and self._subclass_hwnd == hwnd:
+            return True
+
+        orig_style: int | None = None
+        try:
+            orig_style = int(win32_api.get_window_long_ptr(hwnd, _GWL_STYLE))
+            new_style = orig_style | _WS_NATIVE_FRAME_BITS
+            win32_api.set_window_long_ptr(hwnd, _GWL_STYLE, new_style)
+            proc = self._build_subclass_proc(win32_api)
+            installed = bool(win32_api.comctl32.SetWindowSubclass(hwnd, proc, self._subclass_id, 0))
+            if not installed:
+                win32_api.set_window_long_ptr(hwnd, _GWL_STYLE, orig_style)
+                return False
+            self._subclass_proc_ref = proc
+            self._subclass_hwnd = hwnd
+            self._native_chrome_enabled = True
+        except Exception:
+            if orig_style is not None:
                 try:
-                    self._cached_min_size = (
-                        max(480, int(min_size.Width)),
-                        max(360, int(min_size.Height)),
-                    )
+                    win32_api.set_window_long_ptr(hwnd, _GWL_STYLE, orig_style)
                 except Exception:
                     pass
+            self._native_chrome_enabled = False
+            self._subclass_hwnd = None
+            return False
 
-        self._invoke_ui(_cache_ui_metrics)
+        # Detach pywebview's OS-theme listener so app dark/light border style isn't overwritten.
+        try:
+            from Microsoft.Win32 import SystemEvents
 
-        if not hasattr(form, "Resize"):
+            handler = getattr(form, "on_system_theme_changed", None)
+            if handler is not None:
+                SystemEvents.UserPreferenceChanged -= handler
+        except Exception:
+            pass
+
+        _apply_dwm_chrome_style(hwnd, self._is_dark_theme, extend_frame=True)
+        try:
+            win32_api.user32.SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                _SWP_FRAMECHANGED | _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE,
+            )
+        except Exception:
+            pass
+        return True
+
+    def _attach_resize_handler(self, form) -> None:
+        if self._resize_handler_attached or not hasattr(form, "Resize"):
             return
 
         def _on_resize(_sender, _args) -> None:
+            if self._native_chrome_enabled:
+                hwnd = self._cached_hwnd
+                if not hwnd:
+                    return
+                is_max = _is_window_zoomed(hwnd)
+                if is_max != self._is_maximized:
+                    self._is_maximized = is_max
+                    self._notify_max_state(is_max)
+                return
+
             if self._applying_bounds:
                 return
             try:
                 import System.Windows.Forms as WinForms
 
                 if form.WindowState == WinForms.FormWindowState.Maximized:
-                    # Defer out of the Resize callback to avoid re-entrant WinForms issues.
+                    # Fallback mode: defer out of Resize callback to avoid re-entrant WinForms issues.
                     def _fix() -> None:
                         if self._apply_working_area_maximize():
                             self._notify_max_state(True)
@@ -349,8 +934,73 @@ class DesktopApi:
 
         try:
             form.Resize += _on_resize
+            self._resize_handler_attached = True
         except Exception:
             pass
+
+    def on_window_before_show(self) -> None:
+        """Install Win32 zero-caption native chrome synchronously before browser.Show() to prevent white flash."""
+        if sys.platform != "win32":
+            return
+        form = self._get_native_form()
+        if form is None:
+            return
+
+        def _setup() -> None:
+            self._install_native_window_chrome(form)
+            self._attach_resize_handler(form)
+
+        self._invoke_ui(_setup)
+
+    def on_window_shown(self) -> None:
+        """Ensure HWND/min-size cached, DWM theme applied, and Resize sync attached after window is shown."""
+        if sys.platform != "win32":
+            return
+        form = self._get_native_form()
+        if form is None:
+            return
+
+        def _finalize() -> None:
+            hwnd = self._cache_form_metrics_on_ui(form)
+            if self._native_chrome_enabled and hwnd:
+                _apply_dwm_chrome_style(hwnd, self._is_dark_theme, extend_frame=False)
+                is_max = _is_window_zoomed(hwnd)
+                if is_max != self._is_maximized:
+                    self._is_maximized = is_max
+                    self._notify_max_state(is_max)
+            self._attach_resize_handler(form)
+
+        self._invoke_ui(_finalize)
+
+    def window_set_theme(self, theme: str = "dark") -> dict:
+        """Sync DWM dark mode and Win11 outer border color with frontend dark/light theme."""
+        is_dark = str(theme or "dark").strip().lower() != "light"
+        self._is_dark_theme = is_dark
+        if sys.platform == "win32" and self._native_chrome_enabled:
+            hwnd = self._get_hwnd()
+            if hwnd:
+                if self._get_native_form() is not None:
+                    self._invoke_ui(lambda: _apply_dwm_chrome_style(hwnd, is_dark, extend_frame=False))
+                else:
+                    _apply_dwm_chrome_style(hwnd, is_dark, extend_frame=False)
+        return {"ok": True, "theme": "dark" if is_dark else "light"}
+
+    def _restore_from_maximize_for_drag(self, hwnd: int, target_bounds: tuple[int, int, int, int]) -> None:
+        """Restore native maximized window directly under cursor without flash or WinForms snap-back."""
+        tx, ty, tw, th = (int(v) for v in target_bounds)
+
+        def _do() -> None:
+            self._pending_drag_restore_rect = (tx, ty, tw, th)
+            _set_dwm_transitions_disabled(hwnd, True)
+            try:
+                _show_window(hwnd, _SW_RESTORE)
+                _set_window_pos_no_zorder(hwnd, tx, ty, tw, th)
+                self._is_maximized = False
+            finally:
+                _set_dwm_transitions_disabled(hwnd, False)
+                self._pending_drag_restore_rect = None
+
+        self._invoke_ui(_do)
 
     def _has_unsaved_or_busy(self) -> bool:
         with self._lock:
@@ -386,15 +1036,38 @@ class DesktopApi:
         return False
 
     def window_is_maximized(self) -> dict:
+        if sys.platform == "win32" and self._native_chrome_enabled:
+            hwnd = self._get_hwnd()
+            if hwnd:
+                is_max = _is_window_zoomed(hwnd)
+                self._is_maximized = is_max
+                return {"maximized": is_max}
         return {"maximized": self._is_maximized}
 
     def window_minimize(self) -> dict:
+        if sys.platform == "win32" and self._native_chrome_enabled:
+            hwnd = self._get_hwnd()
+            if hwnd:
+                self._invoke_ui(lambda: _show_window(hwnd, _SW_MINIMIZE))
+                return {"ok": True}
         if self._window is not None and hasattr(self._window, "minimize"):
             self._window.minimize()
         return {"ok": True}
 
     def window_toggle_maximize(self) -> dict:
-        if sys.platform != "win32" or self._get_native_form() is None:
+        if sys.platform != "win32":
+            return {"maximized": self._is_maximized}
+        if self._native_chrome_enabled:
+            hwnd = self._get_hwnd()
+            if hwnd:
+                currently_max = _is_window_zoomed(hwnd)
+                cmd = _SW_RESTORE if currently_max else _SW_MAXIMIZE
+                self._invoke_ui(lambda: _show_window(hwnd, cmd))
+                maximized = _is_window_zoomed(hwnd)
+                self._is_maximized = maximized
+                self._notify_max_state(maximized)
+                return {"maximized": maximized}
+        if self._get_native_form() is None:
             return {"maximized": self._is_maximized}
         if self._is_maximized:
             maximized = self._apply_restore()
@@ -437,7 +1110,8 @@ class DesktopApi:
                 cur_w = max(100, right - left)
                 cur_h = max(100, bottom - top)
                 dragged = False
-                was_max = self._is_maximized
+                native_mode = self._native_chrome_enabled
+                was_max = _is_window_zoomed(hwnd) if native_mode else self._is_maximized
                 offset_x = start_cx - left
                 offset_y = start_cy - top
 
@@ -449,16 +1123,22 @@ class DesktopApi:
                             continue
                         dragged = True
                         if was_max:
-                            norm = self._normal_bounds
-                            if norm is not None:
-                                _, _, nw, nh = norm
+                            min_w, min_h = self._cached_min_size
+                            norm_size = _get_window_normal_size(hwnd) if native_mode else None
+                            if norm_size is not None:
+                                nw, nh = norm_size
+                            elif self._normal_bounds is not None:
+                                _, _, nw, nh = self._normal_bounds
                             else:
-                                nw, nh = max(960, int(cur_w * 0.78)), max(680, int(cur_h * 0.78))
+                                nw, nh = max(min_w, int(cur_w * 0.78)), max(min_h, int(cur_h * 0.78))
                             wa = _get_working_area_for_point(cx, cy)
-                            wa_top = wa[1] if wa is not None else None
-                            new_left = int(cx - nw * ratio)
-                            new_top = _compute_restore_top_from_maximize(cy, wa_top)
-                            self._apply_restore((new_left, new_top, nw, nh))
+                            new_left, new_top, nw, nh = _compute_drag_restore_bounds(
+                                cx, cy, ratio, nw, nh, wa
+                            )
+                            if native_mode:
+                                self._restore_from_maximize_for_drag(hwnd, (new_left, new_top, nw, nh))
+                            else:
+                                self._apply_restore((new_left, new_top, nw, nh))
                             self._notify_max_state(False)
                             was_max = False
                             cur_w, cur_h = nw, nh
@@ -471,8 +1151,14 @@ class DesktopApi:
                     end_cx, end_cy = _get_cursor_pos()
                     wa = _get_working_area_for_point(end_cx, end_cy)
                     if wa is not None and end_cy <= wa[1] + 4:
-                        maximized = self._apply_working_area_maximize(anchor_point=(end_cx, end_cy))
-                        self._notify_max_state(maximized)
+                        if native_mode:
+                            self._invoke_ui(lambda: _show_window(hwnd, _SW_MAXIMIZE))
+                            maximized = _is_window_zoomed(hwnd)
+                            self._is_maximized = maximized
+                            self._notify_max_state(maximized)
+                        else:
+                            maximized = self._apply_working_area_maximize(anchor_point=(end_cx, end_cy))
+                            self._notify_max_state(maximized)
             finally:
                 with self._lock:
                     self._pointer_loop_active = False
@@ -487,10 +1173,10 @@ class DesktopApi:
         direction = str(edge or "").strip().lower()
         if direction not in self._VALID_EDGES:
             return {"ok": False}
-        if self._is_maximized:
-            return {"ok": False}
         hwnd = self._get_hwnd()
         if not hwnd:
+            return {"ok": False}
+        if _is_window_zoomed(hwnd) if self._native_chrome_enabled else self._is_maximized:
             return {"ok": False}
         with self._lock:
             if self._pointer_loop_active:
@@ -720,6 +1406,8 @@ def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManage
         api.bind_window(window)
         events = getattr(window, "events", None)
         if events is not None:
+            if hasattr(events, "before_show"):
+                events.before_show += api.on_window_before_show
             if hasattr(events, "closing"):
                 events.closing += api.on_window_closing
             if hasattr(events, "shown"):

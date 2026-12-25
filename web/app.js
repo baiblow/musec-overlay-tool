@@ -677,6 +677,9 @@
         .catch(() => {});
     }
     syncDirtyStateToDesktop();
+    syncDesktopWindowTheme(
+      document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark"
+    );
 
     for (const region of document.querySelectorAll(".topbar-drag-region")) {
       region.addEventListener("mousedown", (e) => {
@@ -4335,6 +4338,14 @@
   }
 
   // === Theme Toggle & Monitor Drag-and-Drop ===
+  function syncDesktopWindowTheme(theme) {
+    if (hasPywebviewApi() && typeof window.pywebview.api.window_set_theme === "function") {
+      try {
+        window.pywebview.api.window_set_theme(theme === "light" ? "light" : "dark");
+      } catch (_err) {}
+    }
+  }
+
   function applyTheme(theme) {
     const isLight = theme === "light";
     if (isLight) {
@@ -4346,6 +4357,7 @@
     try {
       localStorage.setItem("musec_ui_theme", isLight ? "light" : "dark");
     } catch (_err) {}
+    syncDesktopWindowTheme(isLight ? "light" : "dark");
   }
 
   if (themeToggleBtn) {
