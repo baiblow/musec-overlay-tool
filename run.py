@@ -466,6 +466,41 @@ class DesktopApi:
         threading.Thread(target=_loop, daemon=True).start()
         return {"ok": True}
 
+    def pick_video_file(self) -> dict:
+        """Open native video file picker and bookmark it in-place (zero copy into temp)."""
+        import webview
+
+        if self._window is None:
+            return {"cancelled": True, "error": "桌面窗口未初始化。"}
+
+        open_kind = getattr(webview, "FileDialog", None)
+        dialog_type = open_kind.OPEN if open_kind is not None else webview.OPEN_DIALOG
+        chosen = self._window.create_file_dialog(
+            dialog_type,
+            file_types=("视频文件 (*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v)", "所有文件 (*.*)"),
+        )
+        video_str = _normalize_dialog_path(chosen)
+        if not video_str:
+            return {"cancelled": True}
+        try:
+            session = self._job_manager.register_external_video(Path(video_str))
+            return {
+                "cancelled": False,
+                "video_id": session.video_id,
+                "filename": session.filename,
+                "width": session.info.width,
+                "height": session.info.height,
+                "fps": round(float(session.info.fps), 3),
+                "duration_ms": session.info.duration_ms,
+                "has_audio": session.info.has_audio,
+                "rotation": session.info.rotation,
+                "source_kind": session.source_kind,
+                "stream_url": f"/api/videos/{session.video_id}/stream",
+                "recent_videos": self._job_manager.list_recent_videos(),
+            }
+        except Exception as exc:
+            return {"cancelled": False, "error": f"读取源视频失败：{exc}"}
+
     def pick_asset_folder(self) -> dict:
         """Open native folder picker and register the user-approved folder under a random folder_id."""
         import webview

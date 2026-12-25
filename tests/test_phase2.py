@@ -191,4 +191,62 @@ def test_timeline_parse_api_and_ui_markers(tmp_path: Path) -> None:
     assert "resizeHandle" in html
     assert "compactRenderBtn" in html
     assert "unsavedCloseDialog" in html
+    assert "recentVideosDrawer" in html
+    assert "recentVideosSubmenu" in html
     jm.shutdown()
+
+
+def test_recent_videos_persistence_cap_missing_cleanup_and_safe_delete(tmp_path: Path) -> None:
+    """Spec 007 AC-2/AC-3: external zero-copy bookmark persists, missing drops cleanly, cached caps at 5, never deletes user files."""
+    ext_video = _make_solid_video(tmp_path / "external_clip.mp4", width=160, height=120, fps=10, duration_sec=0.5, with_audio=False)
+    work_dir = tmp_path / "work"
+
+    jm1 = JobManager(work_root=work_dir)
+    ext_sess = jm1.register_external_video(ext_video)
+    assert ext_sess.source_kind == "external"
+    # Re-registering same resolved path reuses video_id instead of duplicating
+    ext_sess_again = jm1.register_external_video(ext_video)
+    assert ext_sess_again.video_id == ext_sess.video_id
+
+    # Register 6 cached uploads -> cap at MAX_CACHED_RECENT_VIDEOS (5) and prune oldest dir
+    cached_ids: list[str] = []
+    cached_paths: list[Path] = []
+    for idx in range(6):
+        vid, vpath = jm1.allocate_video_path(f"cached_{idx}.mp4")
+        vpath.write_bytes(ext_video.read_bytes())
+        jm1.register_video_session(vid, f"cached_{idx}.mp4", vpath)
+        cached_ids.append(vid)
+        cached_paths.append(vpath)
+    assert not cached_paths[0].exists(), "Oldest cached video over limit 5 must be pruned"
+    assert cached_paths[-1].exists()
+    jm1.shutdown()
+
+    # Restart simulation: new JobManager restores history from recent_videos.json
+    jm2 = JobManager(work_root=work_dir)
+    client = TestClient(create_app(job_manager=jm2))
+    listed = client.get("/api/recent-videos").json()["videos"]
+    ids_restored = {v["video_id"] for v in listed}
+    assert ext_sess.video_id in ids_restored
+    assert cached_ids[-1] in ids_restored
+    assert cached_ids[0] not in ids_restored
+
+    # Deleting external history MUST NEVER delete user's original video file!
+    del_resp = client.delete(f"/api/recent-videos/{ext_sess.video_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["removed"] is True
+    assert ext_video.is_file(), "User original video file must NEVER be deleted"
+
+    # Re-register then remove original file -> activate returns 404 recent_video_missing & cleans history
+    ext_sess2 = jm2.register_external_video(ext_video)
+    ext_video.unlink()
+    act = client.post(f"/api/recent-videos/{ext_sess2.video_id}/activate")
+    assert act.status_code == 404
+    assert act.json().get("error_code") == "recent_video_missing"
+    assert all(v["video_id"] != ext_sess2.video_id for v in client.get("/api/recent-videos").json()["videos"])
+
+    # Clear all remaining cached history
+    clr = client.delete("/api/recent-videos")
+    assert clr.status_code == 200
+    assert clr.json()["videos"] == []
+    jm2.shutdown()
+

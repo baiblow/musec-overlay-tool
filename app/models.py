@@ -124,13 +124,14 @@ class RenderResult:
 
 @dataclass(frozen=True)
 class VideoSession:
-    """Cached uploaded source video reused across asset folder switches and layout tweaks."""
+    """Cached or bookmarked source video reused across asset folder switches and layout tweaks."""
 
     video_id: str
     filename: str
     path: Path
     info: VideoInfo
     created_at: float
+    source_kind: Literal["cached", "external"] = "cached"
 
 
 @dataclass(frozen=True)

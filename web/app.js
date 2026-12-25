@@ -42,6 +42,14 @@
   const sumAssets = document.getElementById("sumAssets");
   const sumMissing = document.getElementById("sumMissing");
   const healthBadge = document.getElementById("healthBadge");
+  const recentVideosDrawer = document.getElementById("recentVideosDrawer");
+  const recentVideosToggleBtn = document.getElementById("recentVideosToggleBtn");
+  const recentVideosBody = document.getElementById("recentVideosBody");
+  const recentVideosList = document.getElementById("recentVideosList");
+  const recentVideosCount = document.getElementById("recentVideosCount");
+  const clearRecentVideosBtn = document.getElementById("clearRecentVideosBtn");
+  const recentVideosSubmenu = document.getElementById("recentVideosSubmenu");
+  const stagePickVideoBtn = document.getElementById("stagePickVideoBtn");
   const themeToggleBtn = document.getElementById("themeToggleBtn");
   const themeToggleText = document.getElementById("themeToggleText");
   const shutdownBtn = document.getElementById("shutdownBtn");
@@ -277,6 +285,9 @@
     healthData: null,
     desktopWired: false,
     windowMaximized: false,
+    recentVideos: [],
+    recentDrawerOpen: false,
+    currentVideoName: "",
   };
 
   // === Helpers ===
@@ -1006,7 +1017,7 @@
   function executeMenuCommand(cmd) {
     closeAllMenus();
     if (cmd === "open-video") {
-      if (videoInput) videoInput.click();
+      triggerOpenVideo();
     } else if (cmd === "import-timeline") {
       setLeftTab("source");
       setTimelineMode("file");
@@ -1149,6 +1160,8 @@
         sumVideo.textContent = `${state.videoWidth}×${state.videoHeight} · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
       } else if (state.sourceFile) {
         sumVideo.textContent = state.sourceFile.name;
+      } else if (state.currentVideoName) {
+        sumVideo.textContent = state.currentVideoName;
       } else {
         sumVideo.textContent = "未加载";
       }
@@ -2020,6 +2033,254 @@
     updateOutputSummary();
   }
 
+  // === Recent Videos History Drawer & Zero-Copy Picker ===
+  function formatShortDuration(ms) {
+    const totalSec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function setRecentDrawerOpen(open, persist = true) {
+    const next = Boolean(open);
+    state.recentDrawerOpen = next;
+    if (recentVideosDrawer) recentVideosDrawer.classList.toggle("is-open", next);
+    if (recentVideosBody) recentVideosBody.classList.toggle("hidden", !next);
+    if (recentVideosToggleBtn) recentVideosToggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (persist) {
+      try {
+        localStorage.setItem("musec_recent_videos_open", next ? "1" : "0");
+      } catch (_err) {}
+    }
+  }
+
+  function renderRecentVideosUi() {
+    const list = Array.isArray(state.recentVideos) ? state.recentVideos : [];
+    if (recentVideosCount) recentVideosCount.textContent = String(list.length);
+    if (clearRecentVideosBtn) clearRecentVideosBtn.classList.toggle("hidden", list.length === 0);
+
+    if (recentVideosList) {
+      recentVideosList.textContent = "";
+      if (list.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "recent-empty";
+        empty.textContent = "打开过的视频会自动记在这里，下次一点即开。";
+        recentVideosList.appendChild(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const item of list) {
+          const isCurrent = Boolean(state.videoSessionId && state.videoSessionId === item.video_id);
+          const row = document.createElement("div");
+          row.className = "recent-video-item";
+          if (isCurrent) row.classList.add("is-current");
+          row.setAttribute("role", "button");
+          row.tabIndex = 0;
+          const kindLabel = item.source_kind === "external" ? "原文件书签" : "本地缓存";
+          row.title = `${item.filename}（${item.width}×${item.height} · ${formatShortDuration(item.duration_ms)} · ${kindLabel}）`;
+
+          const dot = document.createElement("span");
+          dot.className = "recent-video-dot";
+
+          const meta = document.createElement("div");
+          meta.className = "recent-video-meta";
+          const nameEl = document.createElement("span");
+          nameEl.className = "recent-video-name";
+          nameEl.textContent = item.filename;
+          const subEl = document.createElement("span");
+          subEl.className = "recent-video-sub";
+          subEl.textContent = `${item.width}×${item.height} · ${formatShortDuration(item.duration_ms)}`;
+          meta.append(nameEl, subEl);
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "recent-video-remove";
+          delBtn.textContent = "×";
+          delBtn.title = "从历史记录移除（不删除原文件）";
+          delBtn.setAttribute("aria-label", `移除 ${item.filename}`);
+          delBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            await removeRecentVideo(item.video_id);
+          });
+
+          const onOpen = () => activateRecentVideo(item.video_id);
+          row.addEventListener("click", onOpen);
+          row.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpen();
+            }
+          });
+
+          row.append(dot, meta, delBtn);
+          frag.appendChild(row);
+        }
+        recentVideosList.appendChild(frag);
+      }
+    }
+
+    if (recentVideosSubmenu) {
+      recentVideosSubmenu.textContent = "";
+      if (list.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "ps-menu-empty";
+        empty.textContent = "暂无历史视频";
+        recentVideosSubmenu.appendChild(empty);
+      } else {
+        for (const item of list) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ps-menu-item";
+          btn.setAttribute("role", "menuitem");
+          const check = document.createElement("span");
+          check.className = "ps-item-check";
+          check.setAttribute("aria-hidden", "true");
+          check.textContent = state.videoSessionId === item.video_id ? "●" : "";
+          const label = document.createElement("span");
+          label.className = "ps-item-label";
+          label.textContent = item.filename;
+          const dur = document.createElement("span");
+          dur.className = "ps-item-shortcut";
+          dur.textContent = formatShortDuration(item.duration_ms);
+          btn.append(check, label, dur);
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            closeAllMenus();
+            activateRecentVideo(item.video_id);
+          });
+          recentVideosSubmenu.appendChild(btn);
+        }
+      }
+    }
+  }
+
+  async function loadRecentVideos() {
+    try {
+      const resp = await fetch("/api/recent-videos");
+      if (!resp.ok) return;
+      const data = await safeReadJson(resp);
+      state.recentVideos = Array.isArray(data.videos) ? data.videos : [];
+      renderRecentVideosUi();
+    } catch (_err) {}
+  }
+
+  function applyServerVideoSession(data) {
+    if (state.videoUploadController) {
+      try {
+        state.videoUploadController.abort();
+      } catch (_err) {}
+      state.videoUploadController = null;
+    }
+    state.videoUploadSeq += 1;
+    state.videoUploading = false;
+    state.videoUploadPromise = null;
+    state.sourceFile = null;
+    if (state.localVideoUrl) {
+      URL.revokeObjectURL(state.localVideoUrl);
+      state.localVideoUrl = null;
+    }
+    state.videoSessionId = data.video_id;
+    state.currentVideoName = data.filename || "";
+    state.videoWidth = data.width || 0;
+    state.videoHeight = data.height || 0;
+    state.videoDurationMs = data.duration_ms || 0;
+    state.lastCompletedJobId = null;
+    state.pxPerSec = 0;
+    setDirtyFlag("output", false);
+    invalidateTimelineCache();
+    closeExportDialog();
+    if (openResultBtn) openResultBtn.classList.add("hidden");
+
+    sourceVideo.src = `${data.stream_url}?t=${Date.now()}`;
+    sourceVideo.playbackRate = state.playbackRate;
+    stagePlaceholder.classList.add("hidden");
+    videoStage.classList.add("has-video");
+    videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
+    videoCacheHint.textContent =
+      data.source_kind === "external"
+        ? "已直连原视频（零拷贝不占 C 盘）：换图或调坐标直接重新导出"
+        : "源视频已就绪：改选素材文件夹或调坐标可直接重新导出，无需重传";
+    statusText.textContent = `已打开历史视频「${state.currentVideoName}」。`;
+    if (Array.isArray(data.recent_videos)) {
+      state.recentVideos = data.recent_videos;
+    }
+    renderRecentVideosUi();
+    recalcViewportRect();
+    renderTimelineTable();
+    updateOverlayVisual(true);
+    updateRenderButtonLabel();
+    updateOutputSummary();
+  }
+
+  async function activateRecentVideo(videoId) {
+    hideError();
+    try {
+      const resp = await fetch(`/api/recent-videos/${encodeURIComponent(videoId)}/activate`, {
+        method: "POST",
+      });
+      const data = await safeReadJson(resp);
+      if (!resp.ok) {
+        if (Array.isArray(data.videos)) {
+          state.recentVideos = data.videos;
+          renderRecentVideosUi();
+        }
+        showError(formatApiError(data, "打开历史视频失败"));
+        return false;
+      }
+      applyServerVideoSession(data);
+      return true;
+    } catch (err) {
+      showError(`打开历史视频失败：${err.message}`);
+      return false;
+    }
+  }
+
+  async function removeRecentVideo(videoId) {
+    try {
+      const resp = await fetch(`/api/recent-videos/${encodeURIComponent(videoId)}`, {
+        method: "DELETE",
+      });
+      const data = await safeReadJson(resp);
+      if (resp.ok && Array.isArray(data.videos)) {
+        state.recentVideos = data.videos;
+        renderRecentVideosUi();
+      }
+    } catch (_err) {}
+  }
+
+  async function clearAllRecentVideos() {
+    try {
+      const qs = state.videoSessionId ? `?keep_video_id=${encodeURIComponent(state.videoSessionId)}` : "";
+      const resp = await fetch(`/api/recent-videos${qs}`, { method: "DELETE" });
+      const data = await safeReadJson(resp);
+      if (resp.ok && Array.isArray(data.videos)) {
+        state.recentVideos = data.videos;
+        renderRecentVideosUi();
+        statusText.textContent = state.videoSessionId
+          ? "已清空其他历史记录（保留当前正在编辑的视频，不会删除原文件）。"
+          : "已清空历史视频记录（不会删除原文件）。";
+      }
+    } catch (_err) {}
+  }
+
+  async function triggerOpenVideo() {
+    hideError();
+    if (hasPywebviewApi() && typeof window.pywebview.api.pick_video_file === "function") {
+      try {
+        const res = await window.pywebview.api.pick_video_file();
+        if (!res || res.cancelled) return;
+        if (res.error) {
+          showError(res.error);
+          return;
+        }
+        applyServerVideoSession(res);
+      } catch (err) {
+        showError(`打开视频失败：${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
+    if (videoInput) videoInput.click();
+  }
+
   // === Source Video Loading & Background Session Caching ===
   async function handleVideoSelected(file) {
     if (!file) return;
@@ -2033,6 +2294,7 @@
     state.videoUploadController = controller;
 
     state.sourceFile = file;
+    state.currentVideoName = file.name || "";
     state.videoSessionId = null;
     state.lastCompletedJobId = null;
     state.videoWidth = 0;
@@ -2074,6 +2336,10 @@
           invalidateTimelineCache();
           videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
           videoCacheHint.textContent = "源视频已就绪：改选素材文件夹或调坐标可直接重新导出，无需重传";
+          if (Array.isArray(data.recent_videos)) {
+            state.recentVideos = data.recent_videos;
+          }
+          renderRecentVideosUi();
           recalcViewportRect();
           renderTimelineTable();
           updateOverlayVisual(true);
@@ -2996,7 +3262,7 @@
       if (sourceVideo.src && vidDur > 0) {
         tlVideoBar.classList.remove("hidden");
         tlVideoBar.style.width = `${Math.max(4, (vidDur / 1000) * pps).toFixed(2)}px`;
-        const fname = state.sourceFile ? state.sourceFile.name : "源视频";
+        const fname = state.sourceFile ? state.sourceFile.name : state.currentVideoName || "源视频";
         tlVideoBar.textContent = `${fname} (${(vidDur / 1000).toFixed(1)}s)`;
       } else {
         tlVideoBar.classList.add("hidden");
@@ -3572,6 +3838,25 @@
     }
   });
 
+  if (stagePickVideoBtn) {
+    stagePickVideoBtn.addEventListener("click", () => {
+      stagePickVideoBtn.blur();
+      triggerOpenVideo();
+    });
+  }
+  if (recentVideosToggleBtn) {
+    recentVideosToggleBtn.addEventListener("click", () => {
+      setRecentDrawerOpen(!state.recentDrawerOpen);
+      recentVideosToggleBtn.blur();
+    });
+  }
+  if (clearRecentVideosBtn) {
+    clearRecentVideosBtn.addEventListener("click", () => {
+      clearRecentVideosBtn.blur();
+      clearAllRecentVideos();
+    });
+  }
+
   if (refreshAssetsBtn) {
     refreshAssetsBtn.addEventListener("click", () => {
       refreshAssetsBtn.blur();
@@ -3946,7 +4231,7 @@
 
     try {
       let { resp, data } = await submitOnce(Boolean(state.videoSessionId));
-      if (!resp.ok && data && data.error_code === "video_session_expired" && state.sourceFile) {
+      if (!resp.ok && data && data.error_code === "video_session_expired" && state.sourceFile instanceof File) {
         state.videoSessionId = null;
         videoCacheHint.textContent = "原视频缓存已过期，正在自动重新上传…";
         ({ resp, data } = await submitOnce(false));
@@ -4061,10 +4346,12 @@
   let savedTlHeight = 200;
   let savedLeftTab = "assets";
   let savedInspectorOpen = false;
+  let savedRecentDrawerOpen = false;
   try {
     savedTlView = localStorage.getItem("musec_tl_view") || "track";
     savedLeftTab = localStorage.getItem("musec_left_tab") || "assets";
     savedInspectorOpen = localStorage.getItem("musec_inspector_open") === "1";
+    savedRecentDrawerOpen = localStorage.getItem("musec_recent_videos_open") === "1";
     const hVal = parseInt(localStorage.getItem("musec_tl_height") || "", 10);
     if (Number.isFinite(hVal) && hVal >= TL_MIN_HEIGHT && hVal <= TL_MAX_HEIGHT) savedTlHeight = hVal;
   } catch (_err) {}
@@ -4073,6 +4360,7 @@
   restoreLayoutPreference();
   setDirtyFlag("layout", false);
   setLeftTab(savedLeftTab, false);
+  setRecentDrawerOpen(savedRecentDrawerOpen, false);
   setTimelineMode("file");
   setInspectorOpen(savedInspectorOpen, false);
   applyTimelineHeight(savedTlHeight, false);
@@ -4081,8 +4369,10 @@
   parseQueueText();
   renderAssetGrid();
   updateAssetSummaryBar();
+  renderRecentVideosUi();
   renderTimelineTable();
   updateOutputSummary();
   setupDesktopWindowChrome();
   refreshHealth();
+  loadRecentVideos();
 })();

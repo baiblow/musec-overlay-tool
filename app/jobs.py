@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from fractions import Fraction
 import hashlib
+import json
 from pathlib import Path
 import shutil
 from threading import Lock
@@ -16,10 +18,14 @@ import time
 import uuid
 
 from app.assets import AssetCatalog, DirectoryAssetSource, is_safe_asset_code, prepare_asset_cache
-from app.models import AssetFolderSession, JobRecord, LayoutConfig, VideoSession
+from app.models import AssetFolderSession, JobRecord, LayoutConfig, VideoInfo, VideoSession
 from app.renderer import probe_video, render_overlay_video
 from app.runtime import get_work_root
 from app.srt_parser import parse_srt_bytes
+
+MAX_RECENT_VIDEOS = 8
+MAX_CACHED_RECENT_VIDEOS = 5
+_RECENT_CACHE_TTL_SECONDS = 7 * 24 * 3600
 
 
 class JobManager:
@@ -36,6 +42,7 @@ class JobManager:
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.videos_root = self.work_root / "videos"
         self.videos_root.mkdir(parents=True, exist_ok=True)
+        self.recent_videos_file = self.work_root / "recent_videos.json"
         self.max_cache_memory_mb = max_cache_memory_mb
         self._jobs: dict[str, JobRecord] = {}
         self._created_at: dict[str, float] = {}
@@ -43,6 +50,7 @@ class JobManager:
         self._asset_folders: dict[str, AssetFolderSession] = {}
         self._lock = Lock()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="musec-render")
+        self._load_recent_videos()
 
     def allocate_job_dir(self) -> tuple[str, Path]:
         """Allocate a unique job ID and isolated writable working directory."""
@@ -58,6 +66,150 @@ class JobManager:
         video_dir.mkdir(parents=True, exist_ok=True)
         return video_id, video_dir / safe_filename
 
+    def _is_inside_videos_root(self, video_path: Path) -> bool:
+        try:
+            return video_path.resolve().is_relative_to(self.videos_root.resolve())
+        except OSError:
+            return False
+
+    def _delete_cached_video_dir_if_safe(self, session: VideoSession) -> bool:
+        if session.source_kind != "cached":
+            return False
+        if not self._is_inside_videos_root(session.path):
+            return False
+        parent = session.path.parent
+        if parent.resolve() == self.videos_root.resolve() or not parent.name.startswith("vid_"):
+            return False
+        if parent.exists():
+            shutil.rmtree(parent, ignore_errors=True)
+            return True
+        return False
+
+    def _serialize_recent_record(self, session: VideoSession) -> dict:
+        return {
+            "video_id": session.video_id,
+            "filename": session.filename,
+            "path": str(session.path),
+            "source_kind": session.source_kind,
+            "last_used_at": session.created_at,
+            "width": session.info.width,
+            "height": session.info.height,
+            "fps_num": session.info.fps.numerator,
+            "fps_den": session.info.fps.denominator,
+            "duration_ms": session.info.duration_ms,
+            "total_frames": session.info.total_frames,
+            "has_audio": session.info.has_audio,
+            "audio_codec": session.info.audio_codec,
+            "is_vfr": session.info.is_vfr,
+            "rotation": session.info.rotation,
+            "video_start_offset_sec": session.info.video_start_offset_sec,
+            "audio_duration_ms": session.info.audio_duration_ms,
+        }
+
+    def _save_recent_videos_locked(self) -> None:
+        ordered = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)[:MAX_RECENT_VIDEOS]
+        payload = [self._serialize_recent_record(s) for s in ordered]
+        tmp_path = self.recent_videos_file.with_suffix(".tmp")
+        try:
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(self.recent_videos_file)
+        except OSError:
+            tmp_path.unlink(missing_ok=True)
+
+    def _load_recent_videos(self) -> None:
+        if not self.recent_videos_file.is_file():
+            return
+        try:
+            raw_list = json.loads(self.recent_videos_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw_list, list):
+            return
+
+        loaded: list[VideoSession] = []
+        changed = False
+        for item in raw_list:
+            if not isinstance(item, dict):
+                changed = True
+                continue
+            try:
+                vid = str(item["video_id"]).strip()
+                fname = str(item["filename"]).strip()
+                vpath = Path(str(item["path"]))
+                if not vid or not fname or not vpath.is_file():
+                    changed = True
+                    continue
+                kind_raw = str(item.get("source_kind") or "cached")
+                source_kind = "external" if kind_raw == "external" else "cached"
+                fps_num = max(1, int(item.get("fps_num") or 30))
+                fps_den = max(1, int(item.get("fps_den") or 1))
+                info = VideoInfo(
+                    width=int(item["width"]),
+                    height=int(item["height"]),
+                    fps=Fraction(fps_num, fps_den),
+                    duration_ms=int(item["duration_ms"]),
+                    total_frames=int(item.get("total_frames") or 0),
+                    has_audio=bool(item.get("has_audio", False)),
+                    audio_codec=item.get("audio_codec"),
+                    is_vfr=bool(item.get("is_vfr", False)),
+                    rotation=int(item.get("rotation") or 0),
+                    video_start_offset_sec=float(item.get("video_start_offset_sec") or 0.0),
+                    audio_duration_ms=item.get("audio_duration_ms"),
+                )
+                created_at = float(item.get("last_used_at") or time.time())
+                loaded.append(
+                    VideoSession(
+                        video_id=vid,
+                        filename=fname,
+                        path=vpath,
+                        info=info,
+                        created_at=created_at,
+                        source_kind=source_kind,  # type: ignore[arg-type]
+                    )
+                )
+            except (KeyError, TypeError, ValueError, OSError):
+                changed = True
+                continue
+
+        loaded.sort(key=lambda s: s.created_at, reverse=True)
+        with self._lock:
+            for sess in loaded[:MAX_RECENT_VIDEOS]:
+                self._videos[sess.video_id] = sess
+            if changed or len(loaded) > MAX_RECENT_VIDEOS:
+                self._save_recent_videos_locked()
+
+    def _active_video_ids_locked(self) -> set[str]:
+        active_ids: set[str] = set()
+        for rec in self._jobs.values():
+            if rec.status in ("queued", "running") and rec.video_id:
+                active_ids.add(rec.video_id)
+        return active_ids
+
+    def _trim_recent_videos_locked(self) -> None:
+        active_ids = self._active_video_ids_locked()
+        ordered = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)
+        to_delete_dirs: list[VideoSession] = []
+
+        cached_list = [s for s in ordered if s.source_kind == "cached"]
+        if len(cached_list) > MAX_CACHED_RECENT_VIDEOS:
+            for sess in cached_list[MAX_CACHED_RECENT_VIDEOS:]:
+                if sess.video_id in active_ids:
+                    continue
+                self._videos.pop(sess.video_id, None)
+                to_delete_dirs.append(sess)
+
+        ordered_after = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)
+        if len(ordered_after) > MAX_RECENT_VIDEOS:
+            for sess in ordered_after[MAX_RECENT_VIDEOS:]:
+                if sess.video_id in active_ids:
+                    continue
+                self._videos.pop(sess.video_id, None)
+                to_delete_dirs.append(sess)
+
+        self._save_recent_videos_locked()
+        for sess in to_delete_dirs:
+            self._delete_cached_video_dir_if_safe(sess)
+
     def register_video_session(self, video_id: str, filename: str, video_path: Path) -> VideoSession:
         """Probe and register an uploaded source video for zero-reupload folder/layout re-exports."""
         info = probe_video(video_path)
@@ -67,10 +219,114 @@ class JobManager:
             path=video_path,
             info=info,
             created_at=time.time(),
+            source_kind="cached",
         )
         with self._lock:
             self._videos[video_id] = session
+            self._trim_recent_videos_locked()
         return session
+
+    def register_external_video(self, video_path: Path) -> VideoSession:
+        """Bookmark a user-picked local video in-place (zero copy) and refresh its recent history slot."""
+        resolved = video_path.resolve()
+        if not resolved.is_file():
+            raise ValueError("所选视频文件不存在。")
+        now = time.time()
+        with self._lock:
+            for existing in self._videos.values():
+                if existing.source_kind == "external":
+                    try:
+                        if existing.path.resolve() == resolved:
+                            refreshed = replace(existing, filename=resolved.name, created_at=now)
+                            self._videos[existing.video_id] = refreshed
+                            self._trim_recent_videos_locked()
+                            return refreshed
+                    except OSError:
+                        continue
+        info = probe_video(resolved)
+        video_id = uuid.uuid4().hex[:12]
+        session = VideoSession(
+            video_id=video_id,
+            filename=resolved.name,
+            path=resolved,
+            info=info,
+            created_at=now,
+            source_kind="external",
+        )
+        with self._lock:
+            self._videos[video_id] = session
+            self._trim_recent_videos_locked()
+        return session
+
+    def list_recent_videos(self) -> list[dict]:
+        """Return ordered recent video metadata dicts (newest first)."""
+        with self._lock:
+            ordered = sorted(self._videos.values(), key=lambda s: s.created_at, reverse=True)
+            return [
+                {
+                    "video_id": s.video_id,
+                    "filename": s.filename,
+                    "width": s.info.width,
+                    "height": s.info.height,
+                    "fps": round(float(s.info.fps), 3),
+                    "duration_ms": s.info.duration_ms,
+                    "has_audio": s.info.has_audio,
+                    "rotation": s.info.rotation,
+                    "source_kind": s.source_kind,
+                    "last_used_at": s.created_at,
+                    "stream_url": f"/api/videos/{s.video_id}/stream",
+                }
+                for s in ordered[:MAX_RECENT_VIDEOS]
+            ]
+
+    def activate_recent_video(self, video_id: str) -> VideoSession | None:
+        """Promote a recent video back to active use; drop it if the underlying file vanished."""
+        with self._lock:
+            session = self._videos.get(video_id)
+            if session is None:
+                return None
+            if not session.path.is_file():
+                removed = self._videos.pop(video_id, None)
+                self._save_recent_videos_locked()
+                if removed is not None:
+                    self._delete_cached_video_dir_if_safe(removed)
+                return None
+            refreshed = replace(session, created_at=time.time())
+            self._videos[video_id] = refreshed
+            self._save_recent_videos_locked()
+            return refreshed
+
+    def remove_recent_video(self, video_id: str) -> bool:
+        """Remove a video from recent history (only deletes disk files for internal cached uploads)."""
+        with self._lock:
+            session = self._videos.get(video_id)
+            if session is None:
+                return False
+            active_ids = self._active_video_ids_locked()
+            self._videos.pop(video_id, None)
+            self._save_recent_videos_locked()
+            if video_id not in active_ids:
+                self._delete_cached_video_dir_if_safe(session)
+            return True
+
+    def clear_recent_videos(self, keep_video_id: str | None = None) -> int:
+        """Clear recent history except any active rendering videos and optional keep_video_id."""
+        with self._lock:
+            active_ids = self._active_video_ids_locked()
+            protected = set(active_ids)
+            if keep_video_id:
+                protected.add(keep_video_id)
+            removed_sessions: list[VideoSession] = []
+            for vid in list(self._videos.keys()):
+                if vid in protected:
+                    continue
+                sess = self._videos.pop(vid, None)
+                if sess is not None:
+                    removed_sessions.append(sess)
+            self._save_recent_videos_locked()
+            for sess in removed_sessions:
+                self._delete_cached_video_dir_if_safe(sess)
+            return len(removed_sessions)
 
     def register_asset_folder(self, folder_path: Path, *, max_sessions: int = 64) -> AssetFolderSession:
         """Register a user-selected local asset folder under a random session ID (never mutating it)."""
@@ -176,26 +432,29 @@ class JobManager:
             return None
 
     def get_video_session(self, video_id: str) -> VideoSession | None:
-        """Look up a cached source video session by ID."""
+        """Look up a cached or bookmarked source video session by ID."""
         with self._lock:
             session = self._videos.get(video_id)
         if session is not None and not session.path.is_file():
             with self._lock:
                 self._videos.pop(video_id, None)
+                self._save_recent_videos_locked()
             return None
         return session
 
     def touch_video_session(self, video_id: str) -> VideoSession | None:
-        """Refresh a cached video session timestamp so active reuse does not expire mid-flight."""
+        """Refresh a video session timestamp so active reuse does not expire mid-flight."""
         with self._lock:
             session = self._videos.get(video_id)
             if session is None:
                 return None
             if not session.path.is_file():
                 self._videos.pop(video_id, None)
+                self._save_recent_videos_locked()
                 return None
             refreshed = replace(session, created_at=time.time())
             self._videos[video_id] = refreshed
+            self._save_recent_videos_locked()
             return refreshed
 
     def _update(self, job_id: str, **fields) -> None:
@@ -392,21 +651,24 @@ class JobManager:
                     shutil.rmtree(rec.work_dir, ignore_errors=True)
                     removed += 1
 
-            # Keep cached session videos for at least 2x max_age_seconds and NEVER delete any
-            # session currently referenced by a queued or running render job (B2-05).
-            video_ttl = max(max_age_seconds * 2, 7200)
+            # Keep cached recent videos for at least 7 days (unless trimmed by count cap) and NEVER
+            # delete external user files or any session currently referenced by an active render job.
+            video_ttl = max(max_age_seconds * 2, _RECENT_CACHE_TTL_SECONDS)
             for vid, session in self._videos.items():
                 if vid in active_video_ids or session.path.parent.resolve() in active_video_dirs:
                     continue
                 if now - session.created_at > video_ttl:
                     expired_video_ids.append(vid)
-            for vid in expired_video_ids:
-                session = self._videos.pop(vid, None)
-                if session is not None and session.path.parent.exists():
-                    shutil.rmtree(session.path.parent, ignore_errors=True)
-                    removed += 1
+            if expired_video_ids:
+                for vid in expired_video_ids:
+                    session = self._videos.pop(vid, None)
+                    if session is not None and self._delete_cached_video_dir_if_safe(session):
+                        removed += 1
+                self._save_recent_videos_locked()
 
-            live_video_dirs = {s.path.parent.resolve() for s in self._videos.values()} | active_video_dirs
+            live_video_dirs = {
+                s.path.parent.resolve() for s in self._videos.values() if s.source_kind == "cached"
+            } | active_video_dirs
 
         # Sweep orphaned job dirs left from earlier launches
         if self.work_root.is_dir():
@@ -425,7 +687,7 @@ class JobManager:
 
         # Sweep orphaned cached video dirs
         if self.videos_root.is_dir():
-            video_ttl = max(max_age_seconds * 2, 7200)
+            video_ttl = max(max_age_seconds * 2, _RECENT_CACHE_TTL_SECONDS)
             for child in self.videos_root.iterdir():
                 if not child.is_dir() or not child.name.startswith("vid_"):
                     continue

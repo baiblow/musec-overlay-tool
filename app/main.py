@@ -27,7 +27,7 @@ from app.assets import (
     normalize_asset_code,
 )
 from app.jobs import JobManager
-from app.models import LayoutConfig
+from app.models import LayoutConfig, VideoSession
 from app.runtime import (
     get_web_dir,
     get_work_root,
@@ -117,6 +117,21 @@ def _remove_same_stem_assets(target_dir: Path, stem: str) -> None:
             existing.unlink(missing_ok=True)
 
 
+def _serialize_video_session(session: VideoSession) -> dict:
+    return {
+        "video_id": session.video_id,
+        "filename": session.filename,
+        "width": session.info.width,
+        "height": session.info.height,
+        "fps": round(float(session.info.fps), 3),
+        "duration_ms": session.info.duration_ms,
+        "has_audio": session.info.has_audio,
+        "rotation": session.info.rotation,
+        "source_kind": session.source_kind,
+        "stream_url": f"/api/videos/{session.video_id}/stream",
+    }
+
+
 def create_app(
     job_manager: JobManager | None = None,
     *,
@@ -201,19 +216,49 @@ def create_app(
 
             return JSONResponse(
                 {
-                    "video_id": session.video_id,
-                    "filename": session.filename,
-                    "width": session.info.width,
-                    "height": session.info.height,
-                    "fps": round(float(session.info.fps), 3),
-                    "duration_ms": session.info.duration_ms,
-                    "has_audio": session.info.has_audio,
-                    "rotation": session.info.rotation,
-                    "stream_url": f"/api/videos/{session.video_id}/stream",
+                    **_serialize_video_session(session),
+                    "recent_videos": manager.list_recent_videos(),
                 }
             )
         finally:
             await form.close()
+
+    @app.get("/api/recent-videos")
+    def list_recent_videos_endpoint() -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        return JSONResponse({"videos": manager.list_recent_videos()})
+
+    @app.post("/api/recent-videos/{video_id}/activate")
+    def activate_recent_video_endpoint(video_id: str) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        session = manager.activate_recent_video(video_id)
+        if session is None:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "detail": "该历史视频原文件已移动或被删除，已从历史记录中移除。",
+                    "error_code": "recent_video_missing",
+                    "videos": manager.list_recent_videos(),
+                },
+            )
+        return JSONResponse(
+            {
+                **_serialize_video_session(session),
+                "recent_videos": manager.list_recent_videos(),
+            }
+        )
+
+    @app.delete("/api/recent-videos/{video_id}")
+    def remove_recent_video_endpoint(video_id: str) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        removed = manager.remove_recent_video(video_id)
+        return JSONResponse({"removed": removed, "videos": manager.list_recent_videos()})
+
+    @app.delete("/api/recent-videos")
+    def clear_recent_videos_endpoint(keep_video_id: str | None = None) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        cleared = manager.clear_recent_videos(keep_video_id=keep_video_id)
+        return JSONResponse({"cleared": cleared, "videos": manager.list_recent_videos()})
 
     @app.get("/api/videos/{video_id}/stream")
     def stream_session_video(video_id: str) -> FileResponse:

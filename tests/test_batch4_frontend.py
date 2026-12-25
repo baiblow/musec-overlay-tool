@@ -70,6 +70,12 @@ def test_b4_and_ui3_frontend_contracts(tmp_path: Path) -> None:
     assert "__gvmtctRequestClose" in js
     assert "showDirectoryPicker" in js
     assert "showSaveFilePicker" in js
+    assert "loadRecentVideos" in js
+    assert "pick_video_file" in js
+    assert "recentVideosDrawer" in html
+    assert "recentVideosSubmenu" in html
+    assert "文件(F)" not in html
+    assert "#0078d7" not in css
 
     node = shutil.which("node")
     if node:

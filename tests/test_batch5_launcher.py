@@ -143,3 +143,26 @@ def test_spec006_desktop_api_close_guard_and_safe_silent_save(tmp_path: Path) ->
     assert api.window_close(force=True)["closed"] is True
     assert destroyed["count"] == 1
     jm.shutdown()
+
+
+def test_spec007_desktop_api_pick_video_file_zero_copy(tmp_path: Path) -> None:
+    """Spec 007 AC-2: DesktopApi.pick_video_file registers external video without copying into temp."""
+    from tests.test_mvp import _make_solid_video
+
+    src = _make_solid_video(tmp_path / "picked.mp4", width=160, height=120, fps=10, duration_sec=0.4, with_audio=False)
+    jm = JobManager(work_root=tmp_path / "w")
+    api = run_mod.DesktopApi(jm)
+    fake_win = SimpleNamespace(create_file_dialog=lambda *a, **kw: (str(src),))
+    api.bind_window(fake_win)
+    fake_wv = SimpleNamespace(FileDialog=SimpleNamespace(OPEN=0, SAVE=1, FOLDER=2))
+
+    with patch.dict(sys.modules, {"webview": fake_wv}):
+        res = api.pick_video_file()
+
+    assert res["cancelled"] is False
+    assert res["source_kind"] == "external"
+    assert res["filename"] == "picked.mp4"
+    assert len(res["recent_videos"]) == 1
+    assert list((tmp_path / "w" / "videos").iterdir()) == []
+    jm.shutdown()
+

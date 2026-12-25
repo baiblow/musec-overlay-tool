@@ -28,76 +28,88 @@
       </div>
 
       <nav id="appMenubar" class="ps-menubar" role="menubar" aria-label="主菜单">
-        <!-- 文件(F) -->
+        <!-- 文件 -->
         <div class="ps-menu-root" data-menu="file">
-          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">文件(F)</button>
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false" title="文件（Alt+F）">文件</button>
           <div class="ps-dropdown" role="menu" aria-label="文件菜单">
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="open-video">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">打开源视频(O)...</span>
-              <span class="ps-item-shortcut">可拖入画面</span>
+              <span class="ps-item-label">打开源视频…</span>
+              <span class="ps-item-shortcut">可拖入</span>
             </button>
+            <div id="recentVideosMenuWrap" class="ps-submenu-wrap">
+              <button type="button" class="ps-menu-item ps-submenu-trigger" role="menuitem" aria-haspopup="menu">
+                <span class="ps-item-check" aria-hidden="true"></span>
+                <span class="ps-item-label">最近打开的视频</span>
+                <svg class="ps-item-arrow" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 2.5L8 6l-3.5 3.5"></path>
+                </svg>
+              </button>
+              <div id="recentVideosSubmenu" class="ps-submenu ps-recent-submenu" role="menu" aria-label="最近打开的视频">
+                <div class="ps-menu-empty">暂无历史视频</div>
+              </div>
+            </div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-timeline">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">导入时间轴文件(I)...</span>
+              <span class="ps-item-label">导入时间轴文件…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-queue">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">导入打轴编码清单...</span>
+              <span class="ps-item-label">导入打轴编码清单…</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-folder">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">导入素材文件夹(D)...</span>
+              <span class="ps-item-label">导入素材文件夹…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="add-assets">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">添加图片素材(A)...</span>
+              <span class="ps-item-label">添加图片素材…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="refresh-assets">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">刷新当前素材文件夹(R)</span>
+              <span class="ps-item-label">刷新素材文件夹</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="save-project">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">保存时间轴与排版(S)</span>
+              <span class="ps-item-label">保存时间轴与排版</span>
               <span class="ps-item-shortcut">Ctrl+S</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="save-project-as">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">时间轴另存为...</span>
+              <span class="ps-item-label">时间轴另存为…</span>
               <span class="ps-item-shortcut">Ctrl+Shift+S</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="export-lrc">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">导出单时间戳 (.lrc)...</span>
+              <span class="ps-item-label">导出单时间戳 (.lrc)…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="export-srt">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">导出双时间戳 (.srt)...</span>
+              <span class="ps-item-label">导出双时间戳 (.srt)…</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="start-render">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">开始合成视频 / 导出 MP4(E)...</span>
+              <span class="ps-item-label">开始合成视频 / 导出 MP4…</span>
               <span class="ps-item-shortcut">Ctrl+E</span>
             </button>
             <div id="shutdownMenuSep" class="ps-menu-sep hidden" role="separator"></div>
             <button id="shutdownBtn" type="button" class="ps-menu-item ps-menu-danger hidden" role="menuitem" title="关闭后台本地服务并退出程序">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">退出本地服务(Q)</span>
+              <span class="ps-item-label">退出本地服务</span>
             </button>
           </div>
         </div>
 
-        <!-- 编辑(E) -->
+        <!-- 编辑 -->
         <div class="ps-menu-root" data-menu="edit">
-          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">编辑(E)</button>
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false" title="编辑（Alt+E）">编辑</button>
           <div class="ps-dropdown" role="menu" aria-label="编辑菜单">
             <button id="menuUndoItem" type="button" class="ps-menu-item" role="menuitem" data-cmd="undo-timeline" disabled>
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">撤销时间轴修改(U)</span>
+              <span class="ps-item-label">撤销时间轴修改</span>
               <span class="ps-item-shortcut">Ctrl+Z</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
@@ -137,17 +149,17 @@
           </div>
         </div>
 
-        <!-- 视图(V) -->
+        <!-- 视图 -->
         <div class="ps-menu-root" data-menu="view">
-          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">视图(V)</button>
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false" title="视图（Alt+V）">视图</button>
           <div class="ps-dropdown" role="menu" aria-label="视图菜单">
             <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="true" data-cmd="theme-dark">
               <span id="checkThemeDark" class="ps-item-check" aria-hidden="true">✓</span>
-              <span class="ps-item-label">深色界面(D)</span>
+              <span class="ps-item-label">深色界面</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="false" data-cmd="theme-light">
               <span id="checkThemeLight" class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">浅色界面(L)</span>
+              <span class="ps-item-label">浅色界面</span>
             </button>
             <button id="themeToggleBtn" type="button" class="ps-menu-item" role="menuitem">
               <span class="ps-item-check" aria-hidden="true"></span>
@@ -156,11 +168,11 @@
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="true" data-cmd="view-track">
               <span id="checkViewTrack" class="ps-item-check" aria-hidden="true">✓</span>
-              <span class="ps-item-label">时间轴：轨道视图(T)</span>
+              <span class="ps-item-label">时间轴：轨道视图</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="false" data-cmd="view-list">
               <span id="checkViewList" class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">时间轴：列表视图(S)</span>
+              <span class="ps-item-label">时间轴：列表视图</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="zoom-in">
@@ -175,7 +187,7 @@
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="zoom-fit">
               <span class="ps-item-check" aria-hidden="true"></span>
-              <span class="ps-item-label">时间轴整段适配(F)</span>
+              <span class="ps-item-label">时间轴整段适配</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="tab-assets">
@@ -189,53 +201,55 @@
           </div>
         </div>
 
-        <!-- 帮助(H)：仿 Photoshop 下拉格式 -->
+        <!-- 帮助 -->
         <div class="ps-menu-root" data-menu="help">
-          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">帮助(H)</button>
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false" title="帮助（Alt+H）">帮助</button>
           <div class="ps-dropdown ps-help-dropdown" role="menu" aria-label="帮助菜单">
             <button type="button" class="ps-menu-item" role="menuitem" data-help="guide">
-              <span class="ps-item-label">GVMTCT 帮助(H)...</span>
+              <span class="ps-item-label">GVMTCT 帮助…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="tutorial">
-              <span class="ps-item-label">实操教程...</span>
+              <span class="ps-item-label">实操教程…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="shortcuts">
-              <span class="ps-item-label">功能与快捷键...</span>
+              <span class="ps-item-label">功能与快捷键…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="about">
-              <span class="ps-item-label">关于 GVMTCT(A)...</span>
+              <span class="ps-item-label">关于 GVMTCT…</span>
             </button>
             <div class="ps-submenu-wrap">
               <button type="button" class="ps-menu-item ps-submenu-trigger" role="menuitem" aria-haspopup="menu">
-                <span class="ps-item-label">关于素材命名规范(B)</span>
-                <span class="ps-item-arrow" aria-hidden="true">▶</span>
+                <span class="ps-item-label">素材命名规范</span>
+                <svg class="ps-item-arrow" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4.5 2.5L8 6l-3.5 3.5"></path>
+                </svg>
               </button>
               <div class="ps-submenu" role="menu" aria-label="素材命名规范子菜单">
                 <button type="button" class="ps-menu-item" role="menuitem" data-help="naming-spec">
-                  <span class="ps-item-label">编码匹配与命名规则...</span>
+                  <span class="ps-item-label">编码匹配与命名规则…</span>
                 </button>
                 <button type="button" class="ps-menu-item" role="menuitem" data-help="naming-priority">
-                  <span class="ps-item-label">同编码多格式优先级...</span>
+                  <span class="ps-item-label">同编码多格式优先级…</span>
                 </button>
               </div>
             </div>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="sysinfo">
-              <span class="ps-item-label">系统信息(I)...</span>
+              <span class="ps-item-label">系统信息…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="ffmpeg">
-              <span class="ps-item-label">FFmpeg 环境检测...</span>
+              <span class="ps-item-label">FFmpeg 环境检测…</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-help="terms">
-              <span class="ps-item-label">贴图对齐与时间轴术语...</span>
+              <span class="ps-item-label">贴图对齐与时间轴术语…</span>
             </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button id="menuViewOutputItem" type="button" class="ps-menu-item" role="menuitem" data-cmd="view-output" disabled>
-              <span class="ps-item-label">查看最近合成成品...</span>
+              <span class="ps-item-label">查看最近合成成品…</span>
             </button>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="recheck-env">
-              <span class="ps-item-label">重新检测本地环境...</span>
+              <span class="ps-item-label">重新检测本地环境…</span>
             </button>
           </div>
         </div>
@@ -356,6 +370,29 @@
           <p class="hint">当自动标注未识别或需要临时手动踩点时使用；切换后底部会展开打拍工具条，按空格键记录当前时间点（写 - 或「空」清屏留白）。</p>
         </div>
       </section>
+
+      <!-- 左栏底部折叠「历史视频」抽屉（默认收起，不挤占图片墙） -->
+      <section id="recentVideosDrawer" class="recent-drawer" aria-label="历史视频">
+        <div class="recent-drawer-head">
+          <button id="recentVideosToggleBtn" type="button" class="recent-drawer-toggle" aria-expanded="false" aria-controls="recentVideosBody">
+            <svg class="recent-chevron" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.2 2.5L7.8 6l-3.6 3.5"></path>
+            </svg>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7.5v4.8l3.2 1.8"></path>
+            </svg>
+            <span class="recent-drawer-title">历史视频</span>
+            <span id="recentVideosCount" class="count-badge">0</span>
+          </button>
+          <button id="clearRecentVideosBtn" type="button" class="link-btn btn-danger-text recent-clear-btn hidden" title="清空历史记录（不会删除你的原视频文件）">清空</button>
+        </div>
+        <div id="recentVideosBody" class="recent-drawer-body hidden">
+          <div id="recentVideosList" class="recent-video-list">
+            <div class="recent-empty">暂无历史视频</div>
+          </div>
+        </div>
+      </section>
     </aside>
 
     <!-- ===== 中：画面监视器 ===== -->
@@ -372,7 +409,7 @@
               </svg>
             </div>
             <div class="drop-title">把视频拖到这里，或点击选择</div>
-            <label for="videoInput" class="btn btn-sm stage-pick">选择源视频</label>
+            <button id="stagePickVideoBtn" type="button" class="btn btn-sm stage-pick">选择源视频</button>
           </div>
 
           <div id="overlayViewport" class="overlay-viewport hidden">
