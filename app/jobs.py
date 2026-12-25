@@ -25,8 +25,21 @@ from app.assets import (
     normalize_asset_code,
     prepare_asset_cache,
 )
-from app.models import AssetFolderSession, JobRecord, LayoutConfig, VideoInfo, VideoSession
-from app.renderer import probe_video, render_overlay_video
+from app.models import (
+    AssetFolderSession,
+    JobRecord,
+    LayoutConfig,
+    PitchDetectConfig,
+    PitchTaskRecord,
+    VideoInfo,
+    VideoSession,
+)
+from app.pitch_detector import (
+    PitchDetectCancelled,
+    PitchDetectError,
+    detect_monophonic_pitch,
+)
+from app.renderer import probe_video, render_overlay_video, terminate_ffmpeg_process
 from app.runtime import get_work_root
 from app.srt_parser import parse_srt_bytes
 
@@ -77,10 +90,12 @@ class JobManager:
         self.max_cache_memory_mb = max_cache_memory_mb
         self._jobs: dict[str, JobRecord] = {}
         self._created_at: dict[str, float] = {}
+        self._pitch_tasks: dict[str, PitchTaskRecord] = {}
         self._videos: dict[str, VideoSession] = {}
         self._asset_folders: dict[str, AssetFolderSession] = {}
         self._lock = Lock()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="musec-render")
+        self._pitch_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="musec-pitch")
         self._load_recent_videos()
 
     def allocate_job_dir(self) -> tuple[str, Path]:
@@ -251,6 +266,9 @@ class JobManager:
         for rec in self._jobs.values():
             if rec.status in ("queued", "running") and rec.video_id:
                 active_ids.add(rec.video_id)
+        for ptask in self._pitch_tasks.values():
+            if ptask.status in ("queued", "running") and ptask.video_id:
+                active_ids.add(ptask.video_id)
         return active_ids
 
     def _trim_recent_videos_locked(self) -> list[Path]:
@@ -880,6 +898,168 @@ class JobManager:
             record = self._jobs.get(job_id)
             return self._snapshot_record(record) if record is not None else None
 
+    @staticmethod
+    def _snapshot_pitch_task(record: PitchTaskRecord) -> PitchTaskRecord:
+        return PitchTaskRecord(
+            task_id=record.task_id,
+            video_id=record.video_id,
+            status=record.status,
+            progress=record.progress,
+            stage_text=record.stage_text,
+            result=record.result,
+            error=record.error,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+            cancel_event=record.cancel_event,
+        )
+
+    def _update_pitch_task(self, task_id: str, **fields) -> None:
+        with self._lock:
+            record = self._pitch_tasks.get(task_id)
+            if record is None:
+                return
+            for key, value in fields.items():
+                setattr(record, key, value)
+            record.updated_at = time.time()
+
+    def submit_pitch_task(self, video_id: str, config: PitchDetectConfig | None = None) -> PitchTaskRecord:
+        """Register and asynchronously run offline monophonic pitch detection on a cached/external video."""
+        cfg = config or PitchDetectConfig()
+        cfg.validate()
+
+        session = self.touch_video_session(video_id)
+        if session is None:
+            raise FileNotFoundError("源视频会话已过期或原文件已移动，请重新选择视频。")
+        if not session.info.has_audio:
+            raise PitchDetectError("当前源视频没有音轨，无法执行自动听音识别。")
+        if session.info.duration_ms > cfg.max_duration_ms:
+            max_min = int(round(cfg.max_duration_ms / 60000.0))
+            raise PitchDetectError(f"当前视频时长超过离线自动听音上限（{max_min} 分钟），请先裁剪后再识别。")
+
+        task_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        record = PitchTaskRecord(
+            task_id=task_id,
+            video_id=video_id,
+            status="queued",
+            progress=0,
+            stage_text="已加入听音队列，准备开始…",
+            created_at=now,
+            updated_at=now,
+        )
+        with self._lock:
+            self._pitch_tasks[task_id] = record
+
+        # Cleanup after registration so this video_id is protected in active_video_ids (TRAP-6).
+        self.cleanup_expired_jobs(max_age_seconds=3600)
+
+        self._pitch_executor.submit(
+            self._run_pitch_task,
+            task_id,
+            session.path,
+            session.info,
+            cfg,
+        )
+        return self._snapshot_pitch_task(record)
+
+    def _run_pitch_task(
+        self,
+        task_id: str,
+        video_path: Path,
+        video_info: VideoInfo,
+        config: PitchDetectConfig,
+    ) -> None:
+        with self._lock:
+            record = self._pitch_tasks.get(task_id)
+            if record is None:
+                return
+            cancel_event = record.cancel_event
+            if cancel_event.is_set():
+                record.status = "cancelled"
+                record.stage_text = "已取消自动听音识别。"
+                record.updated_at = time.time()
+                return
+            record.status = "running"
+            record.progress = 3
+            record.stage_text = "正在准备离线听音引擎…"
+            record.updated_at = time.time()
+
+        def _on_progress(pct: int, stage: str) -> None:
+            self._update_pitch_task(task_id, progress=max(0, min(100, int(pct))), stage_text=stage)
+
+        def _on_proc_started(proc) -> None:
+            should_kill = False
+            with self._lock:
+                rec = self._pitch_tasks.get(task_id)
+                if rec is not None:
+                    rec.active_proc = proc
+                    if proc is not None and rec.cancel_event.is_set():
+                        should_kill = True
+            if should_kill and proc is not None:
+                terminate_ffmpeg_process(proc)
+
+        try:
+            result = detect_monophonic_pitch(
+                video_path=video_path,
+                video_info=video_info,
+                config=config,
+                on_progress=_on_progress,
+                cancel_event=cancel_event,
+                on_process_started=_on_proc_started,
+            )
+            if cancel_event.is_set():
+                self._update_pitch_task(task_id, status="cancelled", stage_text="已取消自动听音识别。")
+                return
+            note_count = int(result.stats.get("note_count") or 0)
+            clear_count = int(result.stats.get("clear_count") or 0)
+            self._update_pitch_task(
+                task_id,
+                status="completed",
+                progress=100,
+                stage_text=f"识别完成：共检测到 {note_count} 个音符、{clear_count} 处静音清屏。",
+                result=result,
+                error=None,
+            )
+        except PitchDetectCancelled:
+            self._update_pitch_task(task_id, status="cancelled", stage_text="已取消自动听音识别。")
+        except Exception as exc:
+            if cancel_event.is_set():
+                self._update_pitch_task(task_id, status="cancelled", stage_text="已取消自动听音识别。")
+            else:
+                self._update_pitch_task(
+                    task_id,
+                    status="failed",
+                    stage_text="自动听音失败",
+                    error=str(exc),
+                )
+
+    def get_pitch_task(self, task_id: str) -> PitchTaskRecord | None:
+        """Return an isolated point-in-time snapshot of an offline pitch task."""
+        with self._lock:
+            record = self._pitch_tasks.get(task_id)
+            return self._snapshot_pitch_task(record) if record is not None else None
+
+    def cancel_pitch_task(self, task_id: str) -> PitchTaskRecord | None:
+        """Cancel a queued/running pitch detection task and terminate only its own FFmpeg subprocess."""
+        proc_to_kill = None
+        with self._lock:
+            record = self._pitch_tasks.get(task_id)
+            if record is None:
+                return None
+            record.cancel_event.set()
+            proc_to_kill = record.active_proc
+            if record.status == "queued":
+                record.status = "cancelled"
+                record.stage_text = "已取消自动听音识别。"
+                record.updated_at = time.time()
+            elif record.status == "running":
+                record.stage_text = "正在取消听音识别…"
+                record.updated_at = time.time()
+            snapshot = self._snapshot_pitch_task(record)
+        if proc_to_kill is not None:
+            terminate_ffmpeg_process(proc_to_kill)
+        return snapshot
+
     def cleanup_expired_jobs(self, max_age_seconds: int = 3600) -> int:
         """Delete stale temporary job directories and expired cached videos outside self._lock."""
         now = time.time()
@@ -908,6 +1088,20 @@ class JobManager:
                 self._created_at.pop(jid, None)
                 if rec is not None:
                     dirs_to_delete.append(rec.work_dir)
+
+            # Protect videos referenced by active pitch detection tasks & expire stale finished tasks (TRAP-6).
+            expired_pitch_ids: list[str] = []
+            for tid, ptask in self._pitch_tasks.items():
+                if ptask.status in ("queued", "running"):
+                    if ptask.video_id:
+                        active_video_ids.add(ptask.video_id)
+                        psess = self._videos.get(ptask.video_id)
+                        if psess is not None:
+                            active_video_dirs.add(psess.path.parent.resolve())
+                elif now - ptask.updated_at > max_age_seconds:
+                    expired_pitch_ids.append(tid)
+            for tid in expired_pitch_ids:
+                self._pitch_tasks.pop(tid, None)
 
             # Keep cached recent videos for at least 7 days (unless trimmed by count cap) and NEVER
             # delete external user files or any session currently referenced by an active render job.
@@ -967,5 +1161,15 @@ class JobManager:
         return removed
 
     def shutdown(self) -> None:
-        """Gracefully shut down background workers."""
+        """Gracefully cancel active pitch tasks and shut down background workers."""
+        procs_to_kill: list = []
+        with self._lock:
+            for ptask in self._pitch_tasks.values():
+                if ptask.status in ("queued", "running"):
+                    ptask.cancel_event.set()
+                    if ptask.active_proc is not None:
+                        procs_to_kill.append(ptask.active_proc)
+        for proc in procs_to_kill:
+            terminate_ffmpeg_process(proc)
+        self._pitch_executor.shutdown(wait=True)
         self._executor.shutdown(wait=True)

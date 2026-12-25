@@ -57,6 +57,10 @@
               <span class="ps-item-check" aria-hidden="true"></span>
               <span class="ps-item-label">导入打轴编码清单…</span>
             </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="auto-pitch">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">从源视频自动识别时间轴…</span>
+            </button>
             <div class="ps-menu-sep" role="separator"></div>
             <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-folder">
               <span class="ps-item-check" aria-hidden="true"></span>
@@ -339,10 +343,11 @@
       <section id="leftSourcePane" class="pane pane-source hidden" role="tabpanel">
         <div class="pane-head">
           <h2>时间轴来源</h2>
-          <div class="seg-tabs" id="timelineModeTabs">
-            <button type="button" class="seg-btn active" data-mode="file">导入文件</button>
-            <button type="button" class="seg-btn" data-mode="tap">手动打轴</button>
-          </div>
+        </div>
+        <div class="seg-tabs seg-tabs-full" id="timelineModeTabs" role="tablist" aria-label="时间轴来源模式">
+          <button type="button" class="seg-btn active" data-mode="file">导入文件</button>
+          <button type="button" class="seg-btn" data-mode="tap">手动打轴</button>
+          <button type="button" class="seg-btn" data-mode="auto">自动听音</button>
         </div>
 
         <div id="filePanel">
@@ -368,6 +373,89 @@
             <textarea id="codeQueueInput" rows="3" placeholder="A1, PULSE, -, B2, PULSE"></textarea>
           </div>
           <p class="hint">当自动标注未识别或需要临时手动踩点时使用；切换后底部会展开打拍工具条，按空格键记录当前时间点（写 - 或「空」清屏留白）。</p>
+        </div>
+
+        <div id="autoPitchPanel" class="auto-pitch-panel hidden">
+          <div class="auto-pitch-tip">
+            离线单音辅助导轴：适用于笛/箫/竖笛/口风琴/萨克斯/二胡等<strong>独奏单音乐器</strong>；不适合和弦乐器或带伴奏歌曲。空格键保持正常播放/暂停。
+          </div>
+
+          <div class="field">
+            <label for="pitchRangePreset">音域范围</label>
+            <select id="pitchRangePreset">
+              <option value="assets" selected>自动按当前素材库推断</option>
+              <option value="high">高音域（C4–C7，笛/竖笛/小提琴）</option>
+              <option value="mid">中音域（C3–C6，口风琴/萨克斯/人声）</option>
+              <option value="low">低音域（E2–C5，低音管/大提琴）</option>
+              <option value="all">全音域（E2–C7）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="pitchAccidentalMode">半音（黑键）编码风格</label>
+            <select id="pitchAccidentalMode">
+              <option value="auto" selected>自动对齐当前素材库（默认升号）</option>
+              <option value="sharp">统一升号（如 C#5 / F#4）</option>
+              <option value="flat">统一降号（如 Db5 / Gb4）</option>
+              <option value="natural">仅自然音（自动归并到白键）</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>识别灵敏度</label>
+            <div id="pitchSensitivityGroup" class="seg-tabs seg-tabs-full">
+              <button type="button" class="seg-btn active" data-sens="standard">标准</button>
+              <button type="button" class="seg-btn" data-sens="fast">快速吐音</button>
+              <button type="button" class="seg-btn" data-sens="strict">强过滤杂音</button>
+            </div>
+          </div>
+
+          <details class="auto-pitch-advanced">
+            <summary>高级参数</summary>
+            <div class="auto-pitch-advanced-body">
+              <div class="auto-pitch-grid-2">
+                <div class="field">
+                  <label for="pitchMinNoteMs">最短音长 <span class="unit">ms</span></label>
+                  <input id="pitchMinNoteMs" type="number" min="20" max="2000" step="10" placeholder="按灵敏度" />
+                </div>
+                <div class="field">
+                  <label for="pitchMinSilenceMs">静音清屏 <span class="unit">ms</span></label>
+                  <input id="pitchMinSilenceMs" type="number" min="30" max="5000" step="10" value="120" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="pitchRefA4Hz">基准音高（A4）</label>
+                <select id="pitchRefA4Hz">
+                  <option value="440" selected>440 Hz（标准音高）</option>
+                  <option value="442">442 Hz（管乐/乐团常用）</option>
+                </select>
+              </div>
+              <label class="auto-pitch-check">
+                <input id="pitchSplitRepeated" type="checkbox" />
+                <span>同音吐音重触发（连续同音按起音重播 GIF）</span>
+              </label>
+            </div>
+          </details>
+
+          <div class="auto-pitch-actions">
+            <button id="startAutoPitchBtn" type="button" class="btn btn-primary btn-full">自动识别并填入时间轴</button>
+          </div>
+
+          <div id="pitchProgressWrap" class="auto-pitch-progress hidden">
+            <div class="auto-pitch-progress-head">
+              <span id="pitchStageText" class="auto-pitch-stage">准备开始识别…</span>
+              <span id="pitchProgressPct" class="auto-pitch-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="pitchProgressBar" class="progress-bar" style="width: 0%"></div>
+            </div>
+            <button id="cancelAutoPitchBtn" type="button" class="btn btn-xs btn-danger-outline auto-pitch-cancel">取消识别</button>
+          </div>
+
+          <div id="pitchResultBox" class="auto-pitch-result hidden">
+            <div id="pitchResultSummary" class="auto-pitch-summary"></div>
+            <button id="pitchQuickExportLrcBtn" type="button" class="btn btn-sm btn-full">立即导出 .lrc</button>
+          </div>
         </div>
       </section>
 

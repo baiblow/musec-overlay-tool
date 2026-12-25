@@ -58,20 +58,37 @@ def _hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
+def register_active_ffmpeg_process(proc: subprocess.Popen) -> None:
+    """Track a spawned FFmpeg process so app shutdown terminates orphan workers cleanly."""
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_PROCS.add(proc)
+
+
+def unregister_active_ffmpeg_process(proc: subprocess.Popen) -> None:
+    """Remove a finished FFmpeg process from the global active-process registry."""
+    with _ACTIVE_PROCS_LOCK:
+        _ACTIVE_PROCS.discard(proc)
+
+
+def terminate_ffmpeg_process(proc: subprocess.Popen) -> None:
+    """Terminate a single FFmpeg child process safely without affecting parallel tasks."""
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
 def terminate_active_ffmpeg_processes() -> None:
     """Terminate any running FFmpeg child processes on app shutdown to avoid orphan workers."""
     with _ACTIVE_PROCS_LOCK:
         procs = list(_ACTIVE_PROCS)
     for proc in procs:
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        terminate_ffmpeg_process(proc)
 
 
 atexit.register(terminate_active_ffmpeg_processes)

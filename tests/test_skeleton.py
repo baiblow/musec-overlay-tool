@@ -18,6 +18,7 @@ CORE_MODULES = (
     "app/srt_parser.py",
     "app/assets.py",
     "app/renderer.py",
+    "app/pitch_detector.py",
     "app/jobs.py",
     "app/runtime.py",
 )

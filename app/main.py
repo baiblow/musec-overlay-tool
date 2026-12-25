@@ -27,7 +27,8 @@ from app.assets import (
     normalize_asset_code,
 )
 from app.jobs import JobManager
-from app.models import LayoutConfig, VideoSession
+from app.models import LayoutConfig, PitchDetectConfig, PitchTaskRecord, VideoSession
+from app.pitch_detector import PitchDetectError
 from app.runtime import (
     get_web_dir,
     get_work_root,
@@ -161,6 +162,65 @@ def _save_uploaded_assets_dedup(uploaded_assets: list[StarletteUploadFile], targ
             prev.unlink(missing_ok=True)
         _save_upload_file(item, dest)
         written_by_stem[norm_stem] = dest
+
+
+def _parse_optional_json_int(value: object, field_label: str) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是整数。")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise HTTPException(status_code=400, detail=f"{field_label}必须是整数。")
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"{field_label}必须是整数。") from exc
+    raise HTTPException(status_code=400, detail=f"{field_label}必须是整数。")
+
+
+def _parse_optional_json_float(value: object, field_label: str) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是数字。")
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是数字。") from exc
+    if not math.isfinite(parsed):
+        raise HTTPException(status_code=400, detail=f"{field_label}必须是有限数字。")
+    return parsed
+
+
+def _serialize_pitch_task(record: PitchTaskRecord) -> dict:
+    payload: dict[str, object] = {
+        "task_id": record.task_id,
+        "video_id": record.video_id,
+        "status": record.status,
+        "progress": record.progress,
+        "stage_text": record.stage_text,
+        "error": record.error,
+    }
+    if record.result is not None:
+        payload["events"] = [
+            {
+                "index": ev.index,
+                "start_ms": ev.start_ms,
+                "end_ms": ev.end_ms,
+                "code": ev.code,
+                "explicit_end": ev.explicit_end,
+            }
+            for ev in record.result.events
+        ]
+        payload["lrc_text"] = record.result.lrc_text
+        payload["warnings"] = list(record.result.warnings)
+        payload["stats"] = dict(record.result.stats)
+    return payload
 
 
 def _serialize_video_session(session: VideoSession) -> dict:
@@ -323,6 +383,90 @@ def create_app(
             raise HTTPException(status_code=404, detail="源视频会话已过期，请重新选择视频。")
         mime, _ = mimetypes.guess_type(str(session.path))
         return FileResponse(path=session.path, media_type=mime or "video/mp4")
+
+    @app.post("/api/videos/{video_id}/detect-pitch", status_code=202)
+    async def create_pitch_detection_task(video_id: str, request: Request) -> JSONResponse:
+        body: dict = {}
+        raw_body = await request.body()
+        if raw_body.strip():
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="听音参数 JSON 格式无效。") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=400, detail="听音参数必须是 JSON 对象。")
+            body = parsed
+
+        raw_known = body.get("known_codes")
+        known_codes: tuple[str, ...] = ()
+        if raw_known is not None:
+            if not isinstance(raw_known, list):
+                raise HTTPException(status_code=400, detail="known_codes 必须是字符串数组。")
+            known_codes = tuple(str(item).strip() for item in raw_known[:2000] if str(item).strip())
+
+        min_note_ms = _parse_optional_json_int(body.get("min_note_ms"), "最短音长")
+        min_silence_raw = _parse_optional_json_int(body.get("min_silence_ms"), "静音清屏阈值")
+        max_gap_raw = _parse_optional_json_int(body.get("max_gap_merge_ms"), "气口合并阈值")
+        ref_a4_raw = _parse_optional_json_float(body.get("ref_a4_hz"), "基准音高 A4")
+        f_min_hz = _parse_optional_json_float(body.get("f_min_hz"), "最低检测频率")
+        f_max_hz = _parse_optional_json_float(body.get("f_max_hz"), "最高检测频率")
+        split_rep = bool(body.get("split_repeated_notes", False))
+
+        config = PitchDetectConfig(
+            range_preset=str(body.get("range_preset") or "assets").strip(),  # type: ignore[arg-type]
+            accidental_mode=str(body.get("accidental_mode") or "auto").strip(),  # type: ignore[arg-type]
+            sensitivity=str(body.get("sensitivity") or "standard").strip(),  # type: ignore[arg-type]
+            min_note_ms=min_note_ms,
+            min_silence_ms=min_silence_raw if min_silence_raw is not None else 120,
+            max_gap_merge_ms=max_gap_raw if max_gap_raw is not None else 45,
+            ref_a4_hz=ref_a4_raw if ref_a4_raw is not None else 440.0,
+            split_repeated_notes=split_rep,
+            known_codes=known_codes,
+            f_min_hz=f_min_hz,
+            f_max_hz=f_max_hz,
+        )
+
+        manager: JobManager = app.state.job_manager
+        try:
+            record = manager.submit_pitch_task(video_id, config)
+        except FileNotFoundError as exc:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": str(exc), "error_code": "video_session_expired"},
+            )
+        except (ValueError, PitchDetectError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return JSONResponse(
+            status_code=202,
+            content={
+                "task_id": record.task_id,
+                "video_id": record.video_id,
+                "status": record.status,
+            },
+        )
+
+    @app.get("/api/pitch-tasks/{task_id}")
+    def get_pitch_detection_task(task_id: str) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        record = manager.get_pitch_task(task_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"未找到听音识别任务：{task_id}")
+        return JSONResponse(_serialize_pitch_task(record))
+
+    @app.post("/api/pitch-tasks/{task_id}/cancel")
+    def cancel_pitch_detection_task(task_id: str) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        record = manager.cancel_pitch_task(task_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"未找到听音识别任务：{task_id}")
+        return JSONResponse(
+            {
+                "task_id": record.task_id,
+                "cancelled": True,
+                "status": record.status,
+            }
+        )
 
     @app.post("/api/asset-folders/{folder_id}/refresh")
     def refresh_asset_folder(folder_id: str) -> JSONResponse:

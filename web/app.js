@@ -104,6 +104,23 @@
   const timelineModeTabs = document.getElementById("timelineModeTabs");
   const tapPanel = document.getElementById("tapPanel");
   const filePanel = document.getElementById("filePanel");
+  const autoPitchPanel = document.getElementById("autoPitchPanel");
+  const pitchRangePreset = document.getElementById("pitchRangePreset");
+  const pitchAccidentalMode = document.getElementById("pitchAccidentalMode");
+  const pitchSensitivityGroup = document.getElementById("pitchSensitivityGroup");
+  const pitchMinNoteMs = document.getElementById("pitchMinNoteMs");
+  const pitchMinSilenceMs = document.getElementById("pitchMinSilenceMs");
+  const pitchRefA4Hz = document.getElementById("pitchRefA4Hz");
+  const pitchSplitRepeated = document.getElementById("pitchSplitRepeated");
+  const startAutoPitchBtn = document.getElementById("startAutoPitchBtn");
+  const pitchProgressWrap = document.getElementById("pitchProgressWrap");
+  const pitchProgressBar = document.getElementById("pitchProgressBar");
+  const pitchProgressPct = document.getElementById("pitchProgressPct");
+  const pitchStageText = document.getElementById("pitchStageText");
+  const cancelAutoPitchBtn = document.getElementById("cancelAutoPitchBtn");
+  const pitchResultBox = document.getElementById("pitchResultBox");
+  const pitchResultSummary = document.getElementById("pitchResultSummary");
+  const pitchQuickExportLrcBtn = document.getElementById("pitchQuickExportLrcBtn");
   const codeQueueInput = document.getElementById("codeQueueInput");
   const queueFileInput = document.getElementById("queueFileInput");
   const prevCodeDisplay = document.getElementById("prevCodeDisplay");
@@ -223,8 +240,14 @@
     currentPreviewImgUrl: "",
     currentNaturalSize: { width: 220, height: 180 },
 
-    // Timeline mode defaults to "file" (manual tap serves as fallback)
+    // Timeline mode defaults to "file" (manual tap & offline auto pitch as peer tabs)
     timelineMode: "file",
+    pitchSensitivity: "standard",
+    pitchTaskId: null,
+    pitchTaskVideoId: null,
+    pitchPollTimer: null,
+    pitchPollSeq: 0,
+    pitchDetecting: false,
     lastSelectedTimelineFile: null,
     preferredSaveFormat: "lrc", // "lrc" | "srt" (tracks imported/saved format)
     browserSaveHandle: null,
@@ -1041,6 +1064,9 @@
       setLeftTab("source");
       setTimelineMode("tap");
       if (queueFileInput) queueFileInput.click();
+    } else if (cmd === "auto-pitch") {
+      setLeftTab("source");
+      setTimelineMode("auto");
     } else if (cmd === "import-folder") {
       setLeftTab("assets");
       triggerImportFolder();
@@ -1127,7 +1153,7 @@
   }
 
   function setTimelineMode(mode) {
-    const next = mode === "tap" ? "tap" : "file";
+    const next = mode === "tap" ? "tap" : mode === "auto" ? "auto" : "file";
     state.timelineMode = next;
     if (timelineModeTabs) {
       for (const b of timelineModeTabs.querySelectorAll("button[data-mode]")) {
@@ -1136,6 +1162,7 @@
     }
     if (tapPanel) tapPanel.classList.toggle("hidden", next !== "tap");
     if (filePanel) filePanel.classList.toggle("hidden", next !== "file");
+    if (autoPitchPanel) autoPitchPanel.classList.toggle("hidden", next !== "auto");
     if (tapControlsWrap) tapControlsWrap.classList.toggle("hidden", next !== "tap");
     updateTapHud();
   }
@@ -2192,6 +2219,7 @@
   }
 
   function applyServerVideoSession(data) {
+    cancelActivePitchTask({ silent: true, clearResult: true });
     if (state.videoUploadController) {
       try {
         state.videoUploadController.abort();
@@ -2312,6 +2340,7 @@
   // === Source Video Loading & Background Session Caching ===
   async function handleVideoSelected(file) {
     if (!file) return;
+    cancelActivePitchTask({ silent: true, clearResult: true });
     if (state.videoUploadController) {
       try {
         state.videoUploadController.abort();
@@ -4105,6 +4134,320 @@
     const f = (srtFileInput.files && srtFileInput.files[0]) || state.lastSelectedTimelineFile;
     await loadTimelineFileIntoTable(f);
   });
+
+  // === Offline Monophonic Auto Pitch Detection (Spec 010) ===
+  function collectKnownAssetCodes() {
+    const codes = [];
+    for (const info of state.previewAssetMap.values()) {
+      if (info && info.displayCode) codes.push(String(info.displayCode));
+    }
+    return codes;
+  }
+
+  function updatePitchProgressUi(active, pct = 0, stageText = "") {
+    if (startAutoPitchBtn) {
+      startAutoPitchBtn.disabled = Boolean(active);
+      startAutoPitchBtn.textContent = active ? "正在离线听音识别…" : "自动识别并填入时间轴";
+    }
+    if (pitchProgressWrap) pitchProgressWrap.classList.toggle("hidden", !active);
+    if (pitchProgressBar) {
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      pitchProgressBar.style.width = `${clamped}%`;
+    }
+    if (pitchProgressPct) {
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      pitchProgressPct.textContent = `${clamped}%`;
+    }
+    if (pitchStageText && stageText) {
+      pitchStageText.textContent = stageText;
+    }
+  }
+
+  function clearPitchPolling() {
+    state.pitchPollSeq += 1;
+    if (state.pitchPollTimer) {
+      clearTimeout(state.pitchPollTimer);
+      state.pitchPollTimer = null;
+    }
+  }
+
+  function cancelActivePitchTask({ silent = false, clearResult = false } = {}) {
+    clearPitchPolling();
+    const prevTaskId = state.pitchTaskId;
+    state.pitchTaskId = null;
+    state.pitchTaskVideoId = null;
+    state.pitchDetecting = false;
+    updatePitchProgressUi(false, 0, "");
+    if (clearResult && pitchResultBox) {
+      pitchResultBox.classList.add("hidden");
+    }
+    if (prevTaskId) {
+      fetch(`/api/pitch-tasks/${encodeURIComponent(prevTaskId)}/cancel`, { method: "POST" }).catch(() => {});
+      if (!silent) {
+        statusText.textContent = "已取消自动听音识别。";
+      }
+    }
+  }
+
+  async function ensureVideoSessionReadyForPitch(forceReupload = false) {
+    if (state.videoUploading && state.videoUploadPromise) {
+      updatePitchProgressUi(true, 2, "正在等待源视频上传就绪…");
+      await state.videoUploadPromise;
+    }
+    if (!forceReupload && state.videoSessionId) {
+      return state.videoSessionId;
+    }
+    if (state.sourceFile instanceof File) {
+      updatePitchProgressUi(true, 3, "正在准备源视频会话…");
+      const fd = new FormData();
+      fd.append("video", state.sourceFile);
+      const resp = await fetch("/api/videos", { method: "POST", body: fd });
+      const data = await safeReadJson(resp);
+      if (!resp.ok || !data.video_id) {
+        throw new Error(formatApiError(data, "上传源视频失败"));
+      }
+      state.videoSessionId = data.video_id;
+      state.videoWidth = data.width || state.videoWidth;
+      state.videoHeight = data.height || state.videoHeight;
+      state.videoDurationMs = data.duration_ms || state.videoDurationMs;
+      if (Array.isArray(data.recent_videos)) {
+        state.recentVideos = data.recent_videos;
+        renderRecentVideosUi();
+      }
+      return state.videoSessionId;
+    }
+    return null;
+  }
+
+  function buildPitchRequestPayload() {
+    const payload = {
+      range_preset: (pitchRangePreset && pitchRangePreset.value) || "assets",
+      accidental_mode: (pitchAccidentalMode && pitchAccidentalMode.value) || "auto",
+      sensitivity: state.pitchSensitivity || "standard",
+      min_silence_ms: Math.max(30, parseInt(pitchMinSilenceMs && pitchMinSilenceMs.value, 10) || 120),
+      ref_a4_hz: parseFloat(pitchRefA4Hz && pitchRefA4Hz.value) || 440,
+      split_repeated_notes: Boolean(pitchSplitRepeated && pitchSplitRepeated.checked),
+      known_codes: collectKnownAssetCodes(),
+    };
+    const rawMinNote = pitchMinNoteMs && String(pitchMinNoteMs.value || "").trim();
+    if (rawMinNote) {
+      const parsedMin = parseInt(rawMinNote, 10);
+      if (Number.isFinite(parsedMin) && parsedMin > 0) {
+        payload.min_note_ms = parsedMin;
+      }
+    }
+    return payload;
+  }
+
+  function applyPitchDetectionResult(data) {
+    const events = Array.isArray(data.events) ? data.events : [];
+    const stats = data.stats || {};
+    const noteCount = Number(stats.note_count) || 0;
+    const clearCount = Number(stats.clear_count) || 0;
+
+    if (events.length > 0) {
+      pushTimelineUndoSnapshot();
+      state.timeline = events.map((ev) => ({
+        id: state.nextEntryId++,
+        startMs: Number(ev.start_ms) || 0,
+        endMs: ev.explicit_end ? Number(ev.end_ms) : null,
+        code: String(ev.code || ""),
+        fromQueue: false,
+      }));
+      clearSavedTimelineTarget();
+      state.preferredSaveFormat = "lrc";
+      invalidateTimelineCache();
+      setDirtyFlag("timeline", true);
+      state.queueCursor = 0;
+      updateTapHud();
+      renderTimelineTable();
+      updateMissingCheck();
+      updateOverlayVisual(true);
+      updateOutputSummary();
+    }
+
+    if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+      showWarnings([], data.warnings);
+    } else {
+      warningBox.classList.add("hidden");
+    }
+
+    const lines = [`共识别 ${noteCount} 个音符、${clearCount} 处静音清屏`];
+    if (stats.detected_min_note && stats.detected_max_note) {
+      lines.push(`音域：${stats.detected_min_note} – ${stats.detected_max_note}（${stats.range_used || ""}）`);
+    }
+    if (typeof stats.matched_ratio === "number") {
+      lines.push(`素材库命中率：${Math.round(stats.matched_ratio * 100)}%`);
+    }
+    if (typeof stats.elapsed_ms === "number") {
+      lines.push(`耗时：${(stats.elapsed_ms / 1000).toFixed(2)} 秒（可按 Ctrl+Z 撤销）`);
+    }
+    if (pitchResultSummary) pitchResultSummary.textContent = lines.join("\n");
+    if (pitchResultBox) pitchResultBox.classList.remove("hidden");
+    if (pitchQuickExportLrcBtn) pitchQuickExportLrcBtn.disabled = state.timeline.length === 0;
+
+    statusText.textContent =
+      events.length > 0
+        ? `自动听音完成：已填入 ${noteCount} 个音符与 ${clearCount} 处清屏，可直接微调或导出 .lrc。`
+        : "自动听音完成，但未识别到有效乐音。";
+  }
+
+  async function pollPitchTask(taskId, expectedVideoId, seq) {
+    if (seq !== state.pitchPollSeq || state.pitchTaskId !== taskId) return;
+    if (expectedVideoId !== state.videoSessionId) {
+      cancelActivePitchTask({ silent: true, clearResult: true });
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/pitch-tasks/${encodeURIComponent(taskId)}`);
+      if (seq !== state.pitchPollSeq || state.pitchTaskId !== taskId) return;
+      const data = await safeReadJson(resp);
+      if (!resp.ok) {
+        clearPitchPolling();
+        state.pitchTaskId = null;
+        state.pitchTaskVideoId = null;
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 0, "");
+        showError(formatApiError(data, "查询自动听音进度失败"));
+        return;
+      }
+      if (data.video_id && data.video_id !== state.videoSessionId) {
+        cancelActivePitchTask({ silent: true, clearResult: true });
+        return;
+      }
+
+      updatePitchProgressUi(true, data.progress || 0, data.stage_text || "正在离线听音识别…");
+
+      if (data.status === "completed") {
+        clearPitchPolling();
+        state.pitchTaskId = null;
+        state.pitchTaskVideoId = null;
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 100, "");
+        applyPitchDetectionResult(data);
+        return;
+      }
+      if (data.status === "cancelled") {
+        clearPitchPolling();
+        state.pitchTaskId = null;
+        state.pitchTaskVideoId = null;
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 0, "");
+        statusText.textContent = "已取消自动听音识别。";
+        return;
+      }
+      if (data.status === "failed") {
+        clearPitchPolling();
+        state.pitchTaskId = null;
+        state.pitchTaskVideoId = null;
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 0, "");
+        showError(data.error || "自动听音识别失败。");
+        return;
+      }
+    } catch (_err) {
+      if (seq !== state.pitchPollSeq) return;
+    }
+    state.pitchPollTimer = setTimeout(() => pollPitchTask(taskId, expectedVideoId, seq), 250);
+  }
+
+  async function startAutoPitchDetection() {
+    hideError();
+    if (!state.videoSessionId && !state.sourceFile) {
+      showError("请先通过「文件 → 打开源视频」或拖放选择一个带音轨的源视频。");
+      return;
+    }
+    cancelActivePitchTask({ silent: true, clearResult: true });
+    state.pitchDetecting = true;
+    updatePitchProgressUi(true, 2, "正在准备自动听音…");
+
+    try {
+      let videoId = await ensureVideoSessionReadyForPitch(false);
+      if (!videoId) {
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 0, "");
+        showError("源视频尚未就绪，请重新选择视频文件。");
+        return;
+      }
+
+      const payload = buildPitchRequestPayload();
+      const submitOnce = async (vid) => {
+        const resp = await fetch(`/api/videos/${encodeURIComponent(vid)}/detect-pitch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await safeReadJson(resp);
+        return { resp, data };
+      };
+
+      let { resp, data } = await submitOnce(videoId);
+      if (
+        !resp.ok &&
+        data &&
+        data.error_code === "video_session_expired" &&
+        state.sourceFile instanceof File
+      ) {
+        state.videoSessionId = null;
+        videoId = await ensureVideoSessionReadyForPitch(true);
+        if (videoId) {
+          ({ resp, data } = await submitOnce(videoId));
+        }
+      }
+
+      if (!resp.ok || !data.task_id) {
+        state.pitchDetecting = false;
+        updatePitchProgressUi(false, 0, "");
+        showError(formatApiError(data, "启动自动听音识别失败"));
+        return;
+      }
+
+      state.pitchTaskId = data.task_id;
+      state.pitchTaskVideoId = videoId;
+      const seq = ++state.pitchPollSeq;
+      updatePitchProgressUi(true, 5, "已开始离线听音识别…");
+      statusText.textContent = "正在离线分析源视频音轨并提取音符…";
+      pollPitchTask(data.task_id, videoId, seq);
+    } catch (err) {
+      state.pitchDetecting = false;
+      updatePitchProgressUi(false, 0, "");
+      showError(`自动听音启动失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  if (pitchSensitivityGroup) {
+    pitchSensitivityGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-sens]");
+      if (!btn) return;
+      state.pitchSensitivity = btn.dataset.sens || "standard";
+      for (const b of pitchSensitivityGroup.querySelectorAll("button[data-sens]")) {
+        b.classList.toggle("active", b === btn);
+      }
+      btn.blur();
+    });
+  }
+  if (startAutoPitchBtn) {
+    startAutoPitchBtn.addEventListener("click", () => {
+      startAutoPitchBtn.blur();
+      startAutoPitchDetection();
+    });
+  }
+  if (cancelAutoPitchBtn) {
+    cancelAutoPitchBtn.addEventListener("click", () => {
+      cancelAutoPitchBtn.blur();
+      cancelActivePitchTask({ silent: false, clearResult: false });
+    });
+  }
+  if (pitchQuickExportLrcBtn) {
+    pitchQuickExportLrcBtn.addEventListener("click", () => {
+      pitchQuickExportLrcBtn.blur();
+      if (state.timeline.length === 0) {
+        showError("当前还没有可导出的时间轴内容。");
+        return;
+      }
+      saveTimelineToFile({ forceDialog: true, preferredExt: "lrc" });
+    });
+  }
 
   // === Render & One-Click Re-Export ===
   function updateRenderButtonLabel() {

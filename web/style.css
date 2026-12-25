@@ -2556,6 +2556,152 @@ h2 {
   margin-top: 16px;
 }
 
+/* ===== Full-width segmented tabs & Auto Pitch panel (Spec 010) ===== */
+.seg-tabs-full {
+  display: flex;
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.seg-tabs-full .seg-btn {
+  flex: 1;
+  min-width: 0;
+  justify-content: center;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.btn-full {
+  width: 100%;
+}
+
+.auto-pitch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auto-pitch-tip {
+  margin-bottom: 10px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: var(--bg-0);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.auto-pitch-tip strong {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.auto-pitch-advanced {
+  margin: 2px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-0);
+}
+
+.auto-pitch-advanced > summary {
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.auto-pitch-advanced > summary:hover {
+  color: var(--text-1);
+}
+
+.auto-pitch-advanced-body {
+  padding: 6px 9px 9px;
+  border-top: 1px solid var(--line);
+}
+
+.auto-pitch-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.auto-pitch-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.auto-pitch-check input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.auto-pitch-actions {
+  margin-top: 2px;
+}
+
+.auto-pitch-progress {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auto-pitch-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.auto-pitch-stage {
+  color: var(--text-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-pitch-pct {
+  color: var(--accent);
+  font-family: var(--mono);
+  flex-shrink: 0;
+}
+
+.auto-pitch-cancel {
+  align-self: flex-end;
+}
+
+.auto-pitch-result {
+  margin-top: 8px;
+  padding: 8px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg-0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-pitch-summary {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-line;
+}
+
 .hidden {
   display: none !important;
 }

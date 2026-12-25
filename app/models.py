@@ -6,11 +6,16 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 import math
 from pathlib import Path
+from threading import Event
 from typing import Literal
 
 ScaleMode = Literal["ratio", "width", "height", "box"]
 AlignMode = Literal["top_left"]
 JobStatus = Literal["queued", "running", "completed", "failed"]
+PitchRangePreset = Literal["assets", "high", "mid", "low", "all"]
+AccidentalMode = Literal["auto", "sharp", "flat", "natural"]
+PitchSensitivity = Literal["standard", "fast", "strict"]
+PitchTaskStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 
 @dataclass(frozen=True)
@@ -167,3 +172,79 @@ class JobRecord:
     error: str | None = None
     video_id: str | None = None
     video_path: Path | None = None
+
+
+_VALID_PITCH_RANGE_PRESETS = frozenset({"assets", "high", "mid", "low", "all"})
+_VALID_ACCIDENTAL_MODES = frozenset({"auto", "sharp", "flat", "natural"})
+_VALID_PITCH_SENSITIVITIES = frozenset({"standard", "fast", "strict"})
+
+
+@dataclass(frozen=True)
+class PitchDetectConfig:
+    """Configuration for offline monophonic pitch-to-timeline detection (Spec 010)."""
+
+    range_preset: PitchRangePreset = "assets"
+    accidental_mode: AccidentalMode = "auto"
+    sensitivity: PitchSensitivity = "standard"
+    min_note_ms: int | None = None
+    min_silence_ms: int = 120
+    max_gap_merge_ms: int = 45
+    ref_a4_hz: float = 440.0
+    split_repeated_notes: bool = False
+    known_codes: tuple[str, ...] = ()
+    f_min_hz: float | None = None
+    f_max_hz: float | None = None
+    max_duration_ms: int = 1_800_000
+
+    def validate(self) -> None:
+        if self.range_preset not in _VALID_PITCH_RANGE_PRESETS:
+            raise ValueError(f"不支持的音域预设：{self.range_preset}")
+        if self.accidental_mode not in _VALID_ACCIDENTAL_MODES:
+            raise ValueError(f"不支持的半音编码风格：{self.accidental_mode}")
+        if self.sensitivity not in _VALID_PITCH_SENSITIVITIES:
+            raise ValueError(f"不支持的识别灵敏度：{self.sensitivity}")
+        if not math.isfinite(self.ref_a4_hz) or not (400.0 <= self.ref_a4_hz <= 480.0):
+            raise ValueError("基准音高 A4 必须位于 400–480 Hz 之间。")
+        if self.min_note_ms is not None and not (20 <= self.min_note_ms <= 2000):
+            raise ValueError("最短音长必须位于 20–2000 毫秒之间。")
+        if not (30 <= self.min_silence_ms <= 5000):
+            raise ValueError("静音清屏阈值必须位于 30–5000 毫秒之间。")
+        if not (0 <= self.max_gap_merge_ms <= 500):
+            raise ValueError("极短气口合并阈值必须位于 0–500 毫秒之间。")
+        if self.max_duration_ms <= 0:
+            raise ValueError("最大允许识别时长必须大于 0。")
+        if self.f_min_hz is not None:
+            if not math.isfinite(self.f_min_hz) or not (30.0 <= self.f_min_hz <= 2000.0):
+                raise ValueError("最低检测频率必须位于 30–2000 Hz 之间。")
+        if self.f_max_hz is not None:
+            if not math.isfinite(self.f_max_hz) or not (80.0 <= self.f_max_hz <= 4000.0):
+                raise ValueError("最高检测频率必须位于 80–4000 Hz 之间。")
+        if self.f_min_hz is not None and self.f_max_hz is not None and self.f_min_hz >= self.f_max_hz:
+            raise ValueError("最低检测频率必须小于最高检测频率。")
+
+
+@dataclass(frozen=True)
+class PitchDetectResult:
+    """Offline monophonic pitch detection output ready for workbench timeline & .lrc export."""
+
+    events: list[TimelineEvent] = field(default_factory=list)
+    lrc_text: str = ""
+    warnings: list[str] = field(default_factory=list)
+    stats: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass
+class PitchTaskRecord:
+    """In-memory status record for an asynchronous offline pitch detection task."""
+
+    task_id: str
+    video_id: str
+    status: PitchTaskStatus = "queued"
+    progress: int = 0
+    stage_text: str = "等待开始听音识别…"
+    result: PitchDetectResult | None = None
+    error: str | None = None
+    created_at: float = 0.0
+    updated_at: float = 0.0
+    cancel_event: Event = field(default_factory=Event)
+    active_proc: object | None = None

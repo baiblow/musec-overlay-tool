@@ -132,6 +132,14 @@ def main() -> int:
         "clr_loader",
         "--collect-all",
         "pythonnet",
+        "--exclude-module",
+        "numpy.testing",
+        "--exclude-module",
+        "numpy.f2py",
+        "--exclude-module",
+        "numpy.tests",
+        "--exclude-module",
+        "pytest",
         str(run_entry),
     ]
 
