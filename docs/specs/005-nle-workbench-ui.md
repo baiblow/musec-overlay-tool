@@ -19,7 +19,9 @@
 ## 3. 核心数据与接口契约（Contracts）
 
 ### 3.1 布局与响应式断点
-- **默认视口（`>= 1180px`）**：三栏 + 顶部 48px + 底部可调高时间轴（160–420px，`localStorage` 键 `musec_tl_height`），1px 缝分隔，无圆角无阴影，整页不滚动。
+- **默认视口（`>= 1180px`）**：顶部 `34px` Photoshop 风格菜单栏（`文件(F)` / `编辑(E)` / `视图(V)` / `帮助(H)` + 右侧唯一主操作按钮 `#renderBtn`）+ 三栏 + 底部可调高时间轴（160–420px，`localStorage` 键 `musec_tl_height`），1px 缝分隔，无圆角无阴影，整页不滚动。
+- **品牌与图标（GVMTCT）**：程序正式命名为 `GVMTCT`；顶栏移除左侧标题/视频信息与 FFmpeg 绿点状态（收进 `帮助(H)` 与右栏输出摘要）；沿用蓝色圆角播放框 Logo 由 `packaging/generate_icon.py` 生成 `web/logo.png`（网页图标与关于窗）和 `packaging/gvmtct.ico`（嵌入 `GVMTCT.exe`）。
+- **帮助功能区（PS 风格菜单）**：`帮助(H)` 采用通栏 `#0078d7` 蓝条悬停高亮、`(X)` 助记符、`...` 弹窗标识、分组分隔线、`▶` 级联子菜单及置灰不可用项；点击弹出纯 DOM `#helpDialog`（指南、实操教程、快捷键、关于 GVMTCT、素材包规范、系统信息、FFmpeg 检测、术语）。
 - **中窄视口（`1100px–1179px`）**：保持三栏，底部工具条保持单行，将 `+ 加一行`、`导出 .lrc`、`导出 .srt`、`清空` 收进 `更多 ▾` 弹层。
 - **紧凑视口（`< 1100px`，最低 `960×680`）**：切为两栏，`panel-right` 落到监视器下方折叠成 32px 摘要条 `#inspectorToggleBtn`，展开状态持久化 `musec_inspector_open`；底部工具条同样单行收敛。
 - **左栏双 Tab（已拍板 DEC-UI-1）**：`#leftPanelTabs` 切换 `素材库`（带缺图小红点 `#assetsMissingDot`）与 `时间轴来源`（`localStorage` 键 `musec_left_tab`）。

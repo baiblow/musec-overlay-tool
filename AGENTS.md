@@ -20,7 +20,7 @@
 # 运行测试套件
 .\.venv\Scripts\python.exe -m pytest -q
 
-# 打包为可分发给他人双击运行的便携目录（输出至 dist\MusecOverlayDemo\）
+# 编译为可分发给他人双击运行的便携目录（输出至 dist\GVMTCT\）
 .\.venv\Scripts\python.exe packaging\build_portable.py
 ```
 
@@ -80,8 +80,8 @@ code/
 本项目明确区分 **编译 `.exe`** 与 **打包 `.zip`**，两者互不覆盖、触发规则不同：
 
 1. **独立桌面可执行程序 `.exe`（改完必编）**：
-   - 每当完成影响运行逻辑或前端界面的**新增功能**或**修复 Bug** 并跑通测试后，收尾**必须**运行 `.\.venv\Scripts\python.exe packaging\build_portable.py` 重新编译更新 `dist\MusecOverlayDemo\MusecOverlayDemo.exe`（产出自带 `bin/ffmpeg.exe`、`bin/ffprobe.exe`、`packs/` 的最新便携目录）。
-   - 编译完成后会自动清理 `build/` 与临时 `MusecOverlayDemo.spec` 等中间编译缓存，不留在项目根目录堆积。
+   - 每当完成影响运行逻辑或前端界面的**新增功能**或**修复 Bug** 并跑通测试后，收尾**必须**运行 `.\.venv\Scripts\python.exe packaging\build_portable.py` 重新编译更新 `dist\GVMTCT\GVMTCT.exe`（产出自带 `bin/ffmpeg.exe`、`bin/ffprobe.exe`、`packs/` 与蓝色图标的最新便携目录）。
+   - 编译完成后会自动清理旧版 `dist\MusecOverlayDemo`、`build/` 与临时 `GVMTCT.spec` 等中间编译缓存，不留在项目根目录堆积。
 2. **纯净源码 `.zip` 归档（「打包」特指此项，严格按需触发）**：
    - 用户所说的“打包 / 不要打包”专指把项目导出为桌面 `musec-overlay-tool.zip` 源码压缩包——严禁在每次改动、修复或任务收尾时自动打 `.zip` 包；**仅当用户明确提出导出源码 `.zip` 包时才执行**。
    - 先核对 `git status`，确保最新改动已提交（若存在未提交改动且用户未指示提交，先确认/提醒再打包）。

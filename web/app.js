@@ -3,6 +3,18 @@
 
   // === DOM References ===
   const studioApp = document.getElementById("studioApp");
+  const appMenubar = document.getElementById("appMenubar");
+  const shutdownMenuSep = document.getElementById("shutdownMenuSep");
+  const menuViewOutputItem = document.getElementById("menuViewOutputItem");
+  const checkThemeDark = document.getElementById("checkThemeDark");
+  const checkThemeLight = document.getElementById("checkThemeLight");
+  const checkViewTrack = document.getElementById("checkViewTrack");
+  const checkViewList = document.getElementById("checkViewList");
+  const helpDialog = document.getElementById("helpDialog");
+  const helpDialogTitle = document.getElementById("helpDialogTitle");
+  const helpDialogBody = document.getElementById("helpDialogBody");
+  const closeHelpDialogBtn = document.getElementById("closeHelpDialogBtn");
+  const okHelpDialogBtn = document.getElementById("okHelpDialogBtn");
   const leftPanelTabs = document.getElementById("leftPanelTabs");
   const leftAssetsPane = document.getElementById("leftAssetsPane");
   const leftSourcePane = document.getElementById("leftSourcePane");
@@ -222,6 +234,9 @@
     lastTimeDisplayStr: "",
     lastOverlayActiveKey: "",
     lastFocusedBeforeModal: null,
+    lastFocusedBeforeHelp: null,
+    openMenuId: null,
+    healthData: null,
   };
 
   // === Helpers ===
@@ -352,21 +367,315 @@
     return Boolean(exportDialog && !exportDialog.classList.contains("hidden"));
   }
 
-  function closeSpeedMenu() {
-    if (speedGroup) {
-      speedGroup.classList.add("hidden");
-    }
-    if (speedMenuBtn) {
-      speedMenuBtn.setAttribute("aria-expanded", "false");
+  function isHelpDialogOpen() {
+    return Boolean(helpDialog && !helpDialog.classList.contains("hidden"));
+  }
+
+  function getFocusableIn(container) {
+    if (!container) return [];
+    return Array.from(
+      container.querySelectorAll('button:not(:disabled), [href], video[controls], input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null);
+  }
+
+  function closeAllMenus() {
+    state.openMenuId = null;
+    if (!appMenubar) return;
+    for (const root of appMenubar.querySelectorAll(".ps-menu-root")) {
+      root.classList.remove("is-open");
+      const trig = root.querySelector(".ps-menu-trigger");
+      if (trig) trig.setAttribute("aria-expanded", "false");
     }
   }
 
-  function closeTlMoreMenu() {
-    if (tlMorePop) {
-      tlMorePop.classList.remove("is-open");
+  function syncMenuStates() {
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+    if (checkThemeDark) checkThemeDark.textContent = isLight ? "" : "✓";
+    if (checkThemeLight) checkThemeLight.textContent = isLight ? "✓" : "";
+    const darkItem = appMenubar && appMenubar.querySelector('[data-cmd="theme-dark"]');
+    const lightItem = appMenubar && appMenubar.querySelector('[data-cmd="theme-light"]');
+    if (darkItem) darkItem.setAttribute("aria-checked", isLight ? "false" : "true");
+    if (lightItem) lightItem.setAttribute("aria-checked", isLight ? "true" : "false");
+
+    const isList = state.tlView === "list";
+    if (checkViewTrack) checkViewTrack.textContent = isList ? "" : "✓";
+    if (checkViewList) checkViewList.textContent = isList ? "✓" : "";
+    const trackItem = appMenubar && appMenubar.querySelector('[data-cmd="view-track"]');
+    const listItem = appMenubar && appMenubar.querySelector('[data-cmd="view-list"]');
+    if (trackItem) trackItem.setAttribute("aria-checked", isList ? "false" : "true");
+    if (listItem) listItem.setAttribute("aria-checked", isList ? "true" : "false");
+
+    if (menuViewOutputItem) {
+      menuViewOutputItem.disabled = !state.lastCompletedJobId;
     }
-    if (tlMoreBtn) {
-      tlMoreBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function openMenu(menuId) {
+    if (!appMenubar) return;
+    closeSpeedMenu();
+    closeTlMoreMenu();
+    syncMenuStates();
+    state.openMenuId = menuId;
+    for (const root of appMenubar.querySelectorAll(".ps-menu-root")) {
+      const match = root.dataset.menu === menuId;
+      root.classList.toggle("is-open", match);
+      const trig = root.querySelector(".ps-menu-trigger");
+      if (trig) trig.setAttribute("aria-expanded", match ? "true" : "false");
+    }
+  }
+
+  function appendKvTable(container, rows) {
+    const table = document.createElement("table");
+    table.className = "help-kv-table";
+    const tbody = document.createElement("tbody");
+    for (const [k, v] of rows) {
+      const tr = document.createElement("tr");
+      const th = document.createElement("th");
+      th.textContent = k;
+      const td = document.createElement("td");
+      td.textContent = v;
+      tr.append(th, td);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
+  function appendStepsList(container, steps) {
+    const ol = document.createElement("ol");
+    ol.className = "help-steps";
+    for (const [lead, body] of steps) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = lead;
+      li.append(strong, document.createTextNode(body));
+      ol.appendChild(li);
+    }
+    container.appendChild(ol);
+  }
+
+  function openHelpDialog(topic) {
+    if (!helpDialog || !helpDialogTitle || !helpDialogBody) return;
+    closeAllMenus();
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.lastFocusedBeforeHelp = prev && prev !== document.body && !prev.disabled ? prev : null;
+    helpDialogBody.textContent = "";
+
+    const addPara = (text, lead = false) => {
+      const p = document.createElement("p");
+      if (lead) p.className = "help-lead";
+      p.textContent = text;
+      helpDialogBody.appendChild(p);
+    };
+    const addNote = (text) => {
+      const div = document.createElement("div");
+      div.className = "help-note";
+      div.textContent = text;
+      helpDialogBody.appendChild(div);
+    };
+
+    if (topic === "about") {
+      helpDialogTitle.textContent = "关于 GVMTCT";
+      const hero = document.createElement("div");
+      hero.className = "about-hero";
+      const img = document.createElement("img");
+      img.src = "/static/logo.png";
+      img.alt = "GVMTCT Logo";
+      img.className = "about-logo";
+      const meta = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "about-title";
+      title.textContent = "GVMTCT";
+      const sub = document.createElement("div");
+      sub.className = "about-subtitle";
+      sub.textContent = "通用视频素材贴图合成工具（General Video Material & Timeline Compositing Tool）";
+      meta.append(title, sub);
+      hero.append(img, meta);
+      helpDialogBody.appendChild(hero);
+      addPara("按时间轴（.srt / .lrc / .txt）将静态图与循环 GIF 透明叠加到 MP4 视频，提供单键空格打轴、可视化轨道、监视器拖拽缩放与多素材包一键换肤。", true);
+      appendKvTable(helpDialogBody, [
+        ["软件名称", "GVMTCT"],
+        ["渲染架构", "单条 RGBA 管道 + 单次 FFmpeg overlay"],
+        ["输出编码", "libx264 + yuv420p + faststart（MP4）"],
+        ["对齐基准", "贴图统一左上角 (0, 0) 对齐"],
+        ["运行模式", hasPywebviewApi() ? "桌面窗口模式 (pywebview)" : "本地浏览器模式"],
+      ]);
+    } else if (topic === "tutorial") {
+      helpDialogTitle.textContent = "实操教程";
+      addPara("只需 5 步即可完成一条视频贴图合成：", true);
+      appendStepsList(helpDialogBody, [
+        ["1. 打开源视频：", "点击顶部「文件(F) → 打开源视频(O)...」，或直接把视频文件拖进中间黑色画面区域。"],
+        ["2. 准备素材包：", "在左栏「素材库」选择已有素材包，或点「+」新建素材包 / 上传临时图片。"],
+        ["3. 摆好贴图位置：", "直接拖动画面上的贴图框调整位置，拉右下角白芯手柄等比缩放（拖动时才会浮出坐标牌）。"],
+        ["4. 生成时间轴：", "切到左栏「时间轴来源」——用「空格打轴」边播边敲空格，或在「导入文件」直接载入 .srt / .lrc / .txt；之后可在底部轨道缩放查看，双击或按 F2 进列表微调。"],
+        ["5. 一键合成出片：", "点击右上角「开始合成视频」，完成后会弹出成品预览窗，点击「保存 / 下载成品 MP4」。换一套皮肤只需切换素材包再点右上角重新导出，无需重传视频。"],
+      ]);
+    } else if (topic === "shortcuts") {
+      helpDialogTitle.textContent = "功能与快捷键";
+      appendKvTable(helpDialogBody, [
+        ["Space（打轴模式）", "按清单顺序打下当前时间点"],
+        ["C（打轴模式）", "插入清屏留白（不消耗清单编码）"],
+        ["Backspace / Ctrl+Z", "撤回上一条打轴记录"],
+        ["Space（导入模式）", "播放 / 暂停源视频"],
+        ["Tab / Enter", "聚焦并跳转到时间轴片段起点"],
+        ["F2（聚焦片段）", "切换到列表视图并编辑该行编码"],
+        ["Ctrl + 滚轮", "在鼠标位置缩放时间轴轨道"],
+        ["Alt + F / E / V / H", "打开顶部对应菜单栏"],
+        ["Esc", "关闭当前弹窗或菜单"],
+      ]);
+      addNote("在文本框、输入框或下拉框里打字时，快捷键会自动让位，不会误触。");
+    } else if (topic === "pack-spec") {
+      helpDialogTitle.textContent = "编码匹配与命名规则";
+      addPara("GVMTCT 使用通用的「编码 ↔ 文件名」一一对应规则，不做曲谱或听音解析：", true);
+      appendStepsList(helpDialogBody, [
+        ["文件名即编码：", "把图片命名为 A1.png、PULSE.gif，就能自动匹配时间轴里的编码 A1、PULSE（不区分大小写）。"],
+        ["安全字符校验：", "编码不能包含路径符号（如 /、\\、:、..）。"],
+        ["清屏关键词：", "时间轴中留空，或写 -、空、清屏、clear、none、blank，都表示让贴图暂时消失（不会误报缺图）。"],
+        ["缺图安全容错：", "找不到对应图片的编码只会在轨道标红提示并留白，不会中断视频合成。"],
+      ]);
+    } else if (topic === "pack-priority") {
+      helpDialogTitle.textContent = "同编码多格式优先级";
+      addPara("同一个素材包文件夹内，如果同一个编码同时存在多种图片格式，系统固定按以下优先级选用：", true);
+      appendKvTable(helpDialogBody, [
+        ["第 1 优先", ".gif（循环动图，按取模时间确定性重播）"],
+        ["第 2 优先", ".png（推荐无损透明静图）"],
+        ["第 3 优先", ".webp（动图 WebP 仅取首帧并告警）"],
+        ["第 4–5 优先", ".jpg / .jpeg（按 EXIF 方向自动旋正）"],
+      ]);
+      addNote("提示：在程序里新建同名素材包覆盖图片时，旧扩展名文件会被自动清理，避免旧图压住新图。");
+    } else if (topic === "sysinfo" || topic === "ffmpeg") {
+      helpDialogTitle.textContent = topic === "ffmpeg" ? "FFmpeg 环境检测" : "系统信息";
+      const h = state.healthData;
+      const ff = h && h.ffmpeg ? h.ffmpeg : {};
+      const fp = h && h.ffprobe ? h.ffprobe : {};
+      const srcLabel = FFMPEG_SOURCE_LABELS[ff.source] || (ff.source || "未检测到");
+      const probeSrc = (FFMPEG_SOURCE_LABELS[fp.source] || (fp.source || "未检测到")).replace("FFmpeg", "FFprobe");
+      const modeLabel = h && h.mode === "packaged" ? "便携桌面版" : "本地开发模式";
+      const curPackDir = (h && h.packs_dir) || (packsDirHint && packsDirHint.title ? packsDirHint.title.split("（")[0] : "packs/");
+      appendKvTable(helpDialogBody, [
+        ["软件名称", "GVMTCT"],
+        ["运行形态", modeLabel],
+        ["服务状态", h && h.status === "ok" ? "正常运行" : "未连接或异常"],
+        ["合成管线", h && h.pipeline_ready ? "已就绪" : "缺少 FFmpeg / FFprobe"],
+        ["FFmpeg 状态", ff.available ? `可用（${srcLabel}）` : "缺失"],
+        ["FFprobe 状态", fp.available ? `可用（${probeSrc}）` : "缺失"],
+        ["临时工作目录", (h && h.work_root) || "—"],
+        ["素材包目录", curPackDir],
+        ["当前源视频", state.sourceFile ? `${state.sourceFile.name} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
+        ["浏览器视口", `${window.innerWidth} × ${window.innerHeight}`],
+      ]);
+      if (topic === "ffmpeg") {
+        addNote(
+          h && h.pipeline_ready
+            ? "FFmpeg 与 FFprobe 均已就绪，可以正常探测视频信息并合成输出。"
+            : "缺少内置组件：请保持完整程序文件夹，不要把 GVMTCT.exe 单独拖到桌面运行。"
+        );
+      }
+    } else if (topic === "terms") {
+      helpDialogTitle.textContent = "贴图对齐与时间轴术语";
+      appendKvTable(helpDialogBody, [
+        ["左上角对齐 (0,0)", "X、Y 坐标指贴图左上角到视频左上角的像素距离，保证不同尺寸素材切换不乱跳"],
+        ["单时间戳 (.lrc/.txt)", "只写开始时间，每条自动延续到下一条开始；末条延续至视频结束"],
+        ["双时间戳 (.srt)", "同时写开始与结束时间，轨道右侧以白色小竖线标示固定结束"],
+        ["清屏留白", "斜纹空档区间，该时间段画面不显示任何贴图"],
+        ["重叠裁决", "两段时间重叠时，统一由后开始的那一条覆盖前一条"],
+      ]);
+    } else {
+      helpDialogTitle.textContent = "GVMTCT 帮助";
+      addPara("GVMTCT（通用视频素材贴图合成工具）是一款面向本地使用的轻量视频贴图合成工作台。", true);
+      appendStepsList(helpDialogBody, [
+        ["顶栏菜单：", "「文件(F)」负责打开视频、导入导出时间轴与管理素材包；「编辑(E)」提供打轴与清空操作；「视图(V)」控制深浅主题、双视图与缩放；「帮助(H)」提供教程、环境检测与软件信息。"],
+        ["免重传换肤：", "视频选好后会在后台缓存，切素材包或改坐标点右上角即可秒速重新导出。"],
+        ["小窗口适配：", "窗口窄于 1100px 时右栏自动折叠到画面下方，点击摘要条展开；底部次要操作自动收进「更多 ▾」。"],
+      ]);
+    }
+
+    helpDialog.classList.remove("hidden");
+    if (okHelpDialogBtn) okHelpDialogBtn.focus();
+  }
+
+  function closeHelpDialog() {
+    if (!helpDialog) return;
+    const wasOpen = isHelpDialogOpen();
+    helpDialog.classList.add("hidden");
+    if (wasOpen && state.lastFocusedBeforeHelp && document.body.contains(state.lastFocusedBeforeHelp)) {
+      try {
+        state.lastFocusedBeforeHelp.focus();
+      } catch (_err) {}
+    }
+    state.lastFocusedBeforeHelp = null;
+  }
+
+  function executeMenuCommand(cmd) {
+    closeAllMenus();
+    if (cmd === "open-video") {
+      if (videoInput) videoInput.click();
+    } else if (cmd === "import-timeline") {
+      setLeftTab("source");
+      const fileTabBtn = timelineModeTabs && timelineModeTabs.querySelector('button[data-mode="file"]');
+      if (fileTabBtn) fileTabBtn.click();
+      if (srtFileInput) srtFileInput.click();
+    } else if (cmd === "import-queue") {
+      setLeftTab("source");
+      const tapTabBtn = timelineModeTabs && timelineModeTabs.querySelector('button[data-mode="tap"]');
+      if (tapTabBtn) tapTabBtn.click();
+      if (queueFileInput) queueFileInput.click();
+    } else if (cmd === "new-pack") {
+      setLeftTab("assets");
+      const packTabBtn = assetSourceTabs && assetSourceTabs.querySelector('button[data-source="pack"]');
+      if (packTabBtn) packTabBtn.click();
+      if (newPackBox) newPackBox.classList.remove("hidden");
+      if (newPackName) newPackName.focus();
+    } else if (cmd === "open-packs-dir") {
+      if (openPacksDirBtn) openPacksDirBtn.click();
+    } else if (cmd === "refresh-packs") {
+      loadPacks(state.selectedPack);
+    } else if (cmd === "export-lrc") {
+      if (exportLrcBtn) exportLrcBtn.click();
+    } else if (cmd === "export-srt") {
+      if (exportSrtBtn) exportSrtBtn.click();
+    } else if (cmd === "start-render") {
+      if (renderBtn && !renderBtn.disabled) renderBtn.click();
+    } else if (cmd === "stamp-next") {
+      stampNextCode();
+    } else if (cmd === "stamp-clear") {
+      stampClearPoint();
+    } else if (cmd === "undo-stamp") {
+      undoLastStamp();
+    } else if (cmd === "add-row") {
+      if (addManualRowBtn) addManualRowBtn.click();
+    } else if (cmd === "reset-queue") {
+      if (resetQueuePtrBtn) resetQueuePtrBtn.click();
+    } else if (cmd === "reset-pos") {
+      if (resetPosBtn) resetPosBtn.click();
+    } else if (cmd === "clear-timeline") {
+      if (clearTimelineBtn) clearTimelineBtn.click();
+    } else if (cmd === "theme-dark") {
+      applyTheme("dark");
+      syncMenuStates();
+    } else if (cmd === "theme-light") {
+      applyTheme("light");
+      syncMenuStates();
+    } else if (cmd === "view-track") {
+      setTimelineView("track");
+      syncMenuStates();
+    } else if (cmd === "view-list") {
+      setTimelineView("list");
+      syncMenuStates();
+    } else if (cmd === "zoom-in") {
+      zoomTimeline(1.3);
+    } else if (cmd === "zoom-out") {
+      zoomTimeline(1 / 1.3);
+    } else if (cmd === "zoom-fit") {
+      if (tlZoomFitBtn) tlZoomFitBtn.click();
+    } else if (cmd === "tab-assets") {
+      setLeftTab("assets");
+    } else if (cmd === "tab-source") {
+      setLeftTab("source");
+    } else if (cmd === "view-output") {
+      if (state.lastCompletedJobId) openExportDialog();
+    } else if (cmd === "recheck-env") {
+      refreshHealth().then(() => openHelpDialog("ffmpeg"));
     }
   }
 
@@ -503,27 +812,54 @@
     system_path: "系统环境 FFmpeg",
   };
 
+  function closeSpeedMenu() {
+    if (speedGroup) {
+      speedGroup.classList.add("hidden");
+    }
+    if (speedMenuBtn) {
+      speedMenuBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function closeTlMoreMenu() {
+    if (tlMorePop) {
+      tlMorePop.classList.remove("is-open");
+    }
+    if (tlMoreBtn) {
+      tlMoreBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
   async function refreshHealth() {
     try {
       const resp = await fetch("/api/health");
       const data = await safeReadJson(resp);
+      state.healthData = data;
       if (data.status === "ok" && data.pipeline_ready) {
         const srcKey = data.ffmpeg && data.ffmpeg.source ? data.ffmpeg.source : "";
         const srcLabel = FFMPEG_SOURCE_LABELS[srcKey] || "FFmpeg 就绪";
-        healthBadge.textContent = srcLabel;
-        healthBadge.title = `本地环境就绪（${srcLabel}）`;
-        healthBadge.className = "badge badge-ok";
+        if (healthBadge) {
+          healthBadge.textContent = srcLabel;
+          healthBadge.title = `本地环境就绪（${srcLabel}）`;
+          healthBadge.className = "hidden";
+        }
       } else {
-        healthBadge.textContent = "缺少 FFmpeg / FFprobe";
-        healthBadge.title = "缺少 FFmpeg / FFprobe，暂时无法合成视频";
-        healthBadge.className = "badge badge-warn";
+        if (healthBadge) {
+          healthBadge.textContent = "缺少 FFmpeg / FFprobe";
+        }
+        showError("未检测到 FFmpeg / FFprobe，暂时无法合成视频（可在「帮助 → FFmpeg 环境检测」查看详情）。");
       }
       if (shutdownBtn) {
         shutdownBtn.classList.toggle("hidden", !data.can_shutdown);
       }
+      if (shutdownMenuSep) {
+        shutdownMenuSep.classList.toggle("hidden", !data.can_shutdown);
+      }
     } catch (_err) {
-      healthBadge.textContent = "无法连接本地服务";
-      healthBadge.className = "badge badge-warn";
+      state.healthData = null;
+      if (healthBadge) {
+        healthBadge.textContent = "无法连接本地服务";
+      }
     }
   }
 
@@ -1014,7 +1350,61 @@
     if (tlMorePop && tlMorePop.classList.contains("is-open") && !e.target.closest("#tlMoreMenu")) {
       closeTlMoreMenu();
     }
+    if (state.openMenuId && appMenubar && !appMenubar.contains(e.target)) {
+      closeAllMenus();
+    }
   });
+
+  if (appMenubar) {
+    appMenubar.addEventListener("click", (e) => {
+      const trigger = e.target.closest(".ps-menu-trigger");
+      if (trigger) {
+        e.stopPropagation();
+        const root = trigger.closest(".ps-menu-root");
+        const menuId = root ? root.dataset.menu : null;
+        if (state.openMenuId === menuId) {
+          closeAllMenus();
+        } else if (menuId) {
+          openMenu(menuId);
+        }
+        return;
+      }
+      const item = e.target.closest(".ps-menu-item");
+      if (!item || item.disabled || item.classList.contains("ps-submenu-trigger")) return;
+      if (item.id === "shutdownBtn" || item.id === "themeToggleBtn") {
+        closeAllMenus();
+        return;
+      }
+      const helpTopic = item.dataset.help;
+      if (helpTopic) {
+        openHelpDialog(helpTopic);
+        return;
+      }
+      const cmd = item.dataset.cmd;
+      if (cmd) {
+        executeMenuCommand(cmd);
+      }
+    });
+
+    appMenubar.addEventListener("mouseover", (e) => {
+      if (!state.openMenuId) return;
+      const trigger = e.target.closest(".ps-menu-trigger");
+      if (!trigger) return;
+      const root = trigger.closest(".ps-menu-root");
+      const menuId = root ? root.dataset.menu : null;
+      if (menuId && menuId !== state.openMenuId) {
+        openMenu(menuId);
+      }
+    });
+  }
+
+  if (closeHelpDialogBtn) closeHelpDialogBtn.addEventListener("click", closeHelpDialog);
+  if (okHelpDialogBtn) okHelpDialogBtn.addEventListener("click", closeHelpDialog);
+  if (helpDialog) {
+    helpDialog.addEventListener("click", (e) => {
+      if (e.target === helpDialog) closeHelpDialog();
+    });
+  }
 
   // === Visual Canvas Mapping, Drag & Aspect-Preserving Resize ===
   function recalcViewportRect() {
@@ -2221,14 +2611,40 @@
     return lines.join("\n") + "\n";
   }
 
-  // Global keyboard shortcuts: Spacebar timing (tap mode) / Spacebar play-pause (file mode, A6) / modal trap (A2)
+  // Global keyboard shortcuts: Alt menu mnemonics / Esc / modal traps / Spacebar timing (tap) or play-pause (file)
   window.addEventListener("keydown", (e) => {
     if (e.code === "Escape") {
+      if (isHelpDialogOpen()) {
+        closeHelpDialog();
+        return;
+      }
       if (isExportDialogOpen()) {
         closeExportDialog();
+        return;
       }
+      closeAllMenus();
       closeSpeedMenu();
       closeTlMoreMenu();
+      return;
+    }
+    if (isHelpDialogOpen()) {
+      if (e.key === "Tab") {
+        const focusable = getFocusableIn(helpDialog);
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          } else if (!helpDialog.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
       return;
     }
     if (isExportDialogOpen()) {
@@ -2250,6 +2666,16 @@
         }
       }
       return;
+    }
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      const altMap = { KeyF: "file", KeyE: "edit", KeyV: "view", KeyH: "help" };
+      const targetMenu = altMap[e.code];
+      if (targetMenu) {
+        e.preventDefault();
+        openMenu(targetMenu);
+        return;
+      }
     }
 
     const active = document.activeElement;
@@ -2773,6 +3199,7 @@
     themeToggleBtn.addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
       applyTheme(next);
+      syncMenuStates();
       themeToggleBtn.blur();
     });
   }

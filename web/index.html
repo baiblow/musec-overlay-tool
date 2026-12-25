@@ -3,40 +3,220 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>通用视频素材贴图合成工具</title>
+  <title>GVMTCT</title>
+  <link rel="icon" type="image/png" href="/static/logo.png" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <div id="studioApp" class="studio-app">
-    <!-- ===== 顶栏：品牌 · 源视频信息 · 环境 · 主操作 ===== -->
+    <!-- ===== 顶栏：Photoshop 风格菜单功能区 + 主操作 ===== -->
     <header class="topbar">
-      <div class="brand" title="单键空格打轴 · 监视器拖拽排版 · 素材包一键换肤 · 静图与循环 GIF 透明合成">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="5" width="18" height="14" rx="2"></rect>
-            <path d="M10 9.5l4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"></path>
-          </svg>
-        </span>
-        <h1>通用视频素材贴图合成工具</h1>
-      </div>
-      <span class="topbar-sep" aria-hidden="true"></span>
-      <span id="videoMetaBadge" class="meta-badge">未加载视频</span>
+      <nav id="appMenubar" class="ps-menubar" role="menubar" aria-label="主菜单">
+        <!-- 文件(F) -->
+        <div class="ps-menu-root" data-menu="file">
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">文件(F)</button>
+          <div class="ps-dropdown" role="menu" aria-label="文件菜单">
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="open-video">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">打开源视频(O)...</span>
+              <span class="ps-item-shortcut">可拖入画面</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-timeline">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">导入时间轴文件(I)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="import-queue">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">导入打轴编码清单...</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="new-pack">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">新建素材包(N)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="open-packs-dir">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">打开 packs 素材目录(P)</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="refresh-packs">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">刷新素材包列表(R)</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="export-lrc">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">导出单时间戳 (.lrc)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="export-srt">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">导出双时间戳 (.srt)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="start-render">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">开始合成视频(E)...</span>
+            </button>
+            <div id="shutdownMenuSep" class="ps-menu-sep hidden" role="separator"></div>
+            <button id="shutdownBtn" type="button" class="ps-menu-item ps-menu-danger hidden" role="menuitem" title="关闭后台本地服务并退出程序">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">退出本地服务(Q)</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 编辑(E) -->
+        <div class="ps-menu-root" data-menu="edit">
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">编辑(E)</button>
+          <div class="ps-dropdown" role="menu" aria-label="编辑菜单">
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="stamp-next">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">打下一拍</span>
+              <span class="ps-item-shortcut">Space</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="stamp-clear">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">插入清屏留白</span>
+              <span class="ps-item-shortcut">C</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="undo-stamp">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">撤回上一拍</span>
+              <span class="ps-item-shortcut">Backspace</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="add-row">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">在当前时间加一行</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="reset-queue">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">重置清单打轴进度</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="reset-pos">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">复位贴图坐标 (40, 40)</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item ps-menu-danger" role="menuitem" data-cmd="clear-timeline">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">清空全部时间点</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 视图(V) -->
+        <div class="ps-menu-root" data-menu="view">
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">视图(V)</button>
+          <div class="ps-dropdown" role="menu" aria-label="视图菜单">
+            <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="true" data-cmd="theme-dark">
+              <span id="checkThemeDark" class="ps-item-check" aria-hidden="true">✓</span>
+              <span class="ps-item-label">深色界面(D)</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="false" data-cmd="theme-light">
+              <span id="checkThemeLight" class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">浅色界面(L)</span>
+            </button>
+            <button id="themeToggleBtn" type="button" class="ps-menu-item" role="menuitem">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">切换为<span id="themeToggleText">浅色</span>主题</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="true" data-cmd="view-track">
+              <span id="checkViewTrack" class="ps-item-check" aria-hidden="true">✓</span>
+              <span class="ps-item-label">时间轴：轨道视图(T)</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitemradio" aria-checked="false" data-cmd="view-list">
+              <span id="checkViewList" class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">时间轴：列表视图(S)</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="zoom-in">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">放大时间轴</span>
+              <span class="ps-item-shortcut">Ctrl++</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="zoom-out">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">缩小时间轴</span>
+              <span class="ps-item-shortcut">Ctrl+-</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="zoom-fit">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">时间轴整段适配(F)</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="tab-assets">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">左栏：素材库</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="tab-source">
+              <span class="ps-item-check" aria-hidden="true"></span>
+              <span class="ps-item-label">左栏：时间轴来源</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 帮助(H)：仿 Photoshop 下拉格式 -->
+        <div class="ps-menu-root" data-menu="help">
+          <button type="button" class="ps-menu-trigger" role="menuitem" aria-haspopup="menu" aria-expanded="false">帮助(H)</button>
+          <div class="ps-dropdown ps-help-dropdown" role="menu" aria-label="帮助菜单">
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="guide">
+              <span class="ps-item-label">GVMTCT 帮助(H)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="tutorial">
+              <span class="ps-item-label">实操教程...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="shortcuts">
+              <span class="ps-item-label">功能与快捷键...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="about">
+              <span class="ps-item-label">关于 GVMTCT(A)...</span>
+            </button>
+            <div class="ps-submenu-wrap">
+              <button type="button" class="ps-menu-item ps-submenu-trigger" role="menuitem" aria-haspopup="menu">
+                <span class="ps-item-label">关于素材包规范(B)</span>
+                <span class="ps-item-arrow" aria-hidden="true">▶</span>
+              </button>
+              <div class="ps-submenu" role="menu" aria-label="素材包规范子菜单">
+                <button type="button" class="ps-menu-item" role="menuitem" data-help="pack-spec">
+                  <span class="ps-item-label">编码匹配与命名规则...</span>
+                </button>
+                <button type="button" class="ps-menu-item" role="menuitem" data-help="pack-priority">
+                  <span class="ps-item-label">同编码多格式优先级...</span>
+                </button>
+                <div class="ps-menu-sep" role="separator"></div>
+                <button type="button" class="ps-menu-item" role="menuitem" data-cmd="open-packs-dir">
+                  <span class="ps-item-label">打开 packs 素材目录</span>
+                </button>
+              </div>
+            </div>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="sysinfo">
+              <span class="ps-item-label">系统信息(I)...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="ffmpeg">
+              <span class="ps-item-label">FFmpeg 环境检测...</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button type="button" class="ps-menu-item" role="menuitem" data-help="terms">
+              <span class="ps-item-label">贴图对齐与时间轴术语...</span>
+            </button>
+            <div class="ps-menu-sep" role="separator"></div>
+            <button id="menuViewOutputItem" type="button" class="ps-menu-item" role="menuitem" data-cmd="view-output" disabled>
+              <span class="ps-item-label">查看最近合成成品...</span>
+            </button>
+            <button type="button" class="ps-menu-item" role="menuitem" data-cmd="recheck-env">
+              <span class="ps-item-label">重新检测本地环境...</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <!-- 隐藏的文件选择与兼容状态占位（原顶栏已按需求移除） -->
+      <input id="videoInput" type="file" accept="video/*" class="hidden" />
+      <span id="videoMetaBadge" class="hidden">未加载视频</span>
+      <div id="healthBadge" class="hidden">检查环境…</div>
+
       <div class="topbar-spacer"></div>
-      <div id="healthBadge" class="badge badge-pending">检查环境…</div>
-      <label class="btn btn-sm file-btn" title="选择源视频（也可以直接把视频拖进画面）">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="14" rx="2"></rect>
-          <path d="M10 9.5l4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"></path>
-        </svg>
-        <span>打开视频</span>
-        <input id="videoInput" type="file" accept="video/*" />
-      </label>
-      <button id="themeToggleBtn" type="button" class="btn btn-quiet btn-sm" title="切换深色 / 浅色界面">
-        <span id="themeToggleText">浅色</span>
-      </button>
-      <button id="shutdownBtn" type="button" class="btn btn-quiet btn-sm btn-danger-text hidden" title="关闭后台本地服务并退出程序">
-        退出本地服务
-      </button>
       <button id="renderBtn" type="button" class="btn btn-primary btn-cta">开始合成视频</button>
     </header>
 
@@ -406,6 +586,22 @@
           <button id="saveOutputBtn" type="button" class="btn btn-primary">保存 / 下载成品 MP4</button>
           <a id="downloadLink" class="hidden" href="#" download></a>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 帮助 / 关于 / 系统信息弹窗 ===== -->
+  <div id="helpDialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="helpDialogTitle">
+    <div class="modal-card help-modal-card">
+      <div class="modal-head">
+        <h2 id="helpDialogTitle">GVMTCT 帮助</h2>
+        <button id="closeHelpDialogBtn" type="button" class="btn btn-quiet btn-icon" title="关闭（Esc）">×</button>
+      </div>
+      <div id="helpDialogBody" class="help-dialog-body">
+        <p>GVMTCT — 通用视频素材贴图合成工具：支持单键空格打轴、监视器拖拽缩放、多素材包一键换肤与静图/循环 GIF 透明合成。</p>
+      </div>
+      <div class="actions">
+        <button id="okHelpDialogBtn" type="button" class="btn btn-sm">确定</button>
       </div>
     </div>
   </div>

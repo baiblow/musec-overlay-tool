@@ -178,7 +178,7 @@ def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManage
         webview.settings["ALLOW_DOWNLOADS"] = True
         api = DesktopApi(job_manager)
         window = webview.create_window(
-            title="通用视频素材贴图合成工具",
+            title="GVMTCT",
             url=url,
             js_api=api,
             width=1320,
@@ -229,7 +229,7 @@ def main() -> None:
         packs_dir = get_packs_dir()
 
         print("=" * 60)
-        print("  通用视频素材贴图合成工具")
+        print("  GVMTCT — 通用视频素材贴图合成工具")
         print(f"  访问地址: {url}")
         print(f"  素材包目录: {packs_dir}")
         print(f"  FFmpeg  : {'已就绪 (' + ffmpeg.source + ')' if ffmpeg.available else '未找到!'}")

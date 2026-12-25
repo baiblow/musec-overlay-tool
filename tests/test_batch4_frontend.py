@@ -64,4 +64,5 @@ def test_b4_frontend_assets_served_and_contracts_present(tmp_path: Path) -> None
     assert client.get("/static/timeline-core.js").status_code == 200
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
+    assert client.get("/static/logo.png").status_code == 200
     jm.shutdown()
