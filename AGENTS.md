@@ -75,19 +75,19 @@ code/
 
 ---
 
-## 5. 项目打包规范（已学习固定规则）
+## 5. 可执行程序编译与源码归档规范（已学习固定规则）
 
-- **按需触发原则（强制）**：严禁在每次改动、修复或任务收尾时自动执行打包；**仅当用户明确提出打包要求时**，才执行以下对应的打包流程。
+本项目明确区分 **编译 `.exe`** 与 **打包 `.zip`**，两者互不覆盖、触发规则不同：
 
-本项目区分两种打包用途，互不覆盖：
-
-1. **纯净源码归档打包（参考 `sandbox_oc` 规则，默认「项目打包」）**：
+1. **独立桌面可执行程序 `.exe`（改完必编）**：
+   - 每当完成影响运行逻辑或前端界面的**新增功能**或**修复 Bug** 并跑通测试后，收尾**必须**运行 `.\.venv\Scripts\python.exe packaging\build_portable.py` 重新编译更新 `dist\MusecOverlayDemo\MusecOverlayDemo.exe`（产出自带 `bin/ffmpeg.exe`、`bin/ffprobe.exe`、`packs/` 的最新便携目录）。
+   - 编译完成后会自动清理 `build/` 与临时 `MusecOverlayDemo.spec` 等中间编译缓存，不留在项目根目录堆积。
+2. **纯净源码 `.zip` 归档（「打包」特指此项，严格按需触发）**：
+   - 用户所说的“打包 / 不要打包”专指把项目导出为桌面 `musec-overlay-tool.zip` 源码压缩包——严禁在每次改动、修复或任务收尾时自动打 `.zip` 包；**仅当用户明确提出导出源码 `.zip` 包时才执行**。
    - 先核对 `git status`，确保最新改动已提交（若存在未提交改动且用户未指示提交，先确认/提醒再打包）。
    - 基于最新提交 `HEAD` 使用 `git archive --format=zip --prefix=musec-overlay-tool/ HEAD` 导出全量纯净源码、测试、规范文档、AOCI 正式资产与示例素材包（自动排除 `.venv/`、`.git/`、缓存、`bin/*.exe`、`dist/`、`build/`、`demo_samples/*.mp4` 等大体积或环境产物）。
    - 若存在运行日志（如 `%TEMP%\musec_overlay_demo\app.log` 或工作区 `logs/*.log`），经密钥与敏感信息脱敏过滤后单独写入压缩包内的 `musec-overlay-tool/logs/` 目录（严禁将日志提交进 Git）。
    - 输出路径固定为当前系统桌面目录下的 `musec-overlay-tool.zip`（通过 `[Environment]::GetFolderPath('Desktop')` 动态定位），打包后校验 ZIP 完整性，且不修改工作区源码。
-2. **面向非技术人员的独立桌面可执行包**：
-   - 运行 `.\.venv\Scripts\python.exe packaging\build_portable.py` 产出 `dist\MusecOverlayDemo\`（自带 `MusecOverlayDemo.exe`、`bin/ffmpeg.exe`、`bin/ffprobe.exe`、`packs/`）。
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知

@@ -3,7 +3,7 @@
 ===/<repository>/===
 .gitattributes[FC3T]: F:统一仓库文本文件按LF换行符检出并保留二进制文件原样 | R:- | A:- | S:强制LF检出覆盖Windows自动CRLF转换，防AOCI字节基线全树漂移
 .gitignore[FC3T]: F:配置Git忽略规则，排除本地虚拟环境、FFmpeg二进制、打包产物与临时视频日志 | R:- | A:- | S:bin/*.exe与*.log严禁入库，仅打包或归档时按规带走
-AGENTS.md[SG6S]: F:定义仓库协作指引、L1/L2分级SDD门禁、自动提交推送、按需双形态打包规范与AOCI认知维护流程 | R:code:docs/CONSTITUTION.md,code:docs/SPEC_TEMPLATE.md,code:run.py,code:packaging/build_portable.py | A:- | S:L2跨模块改动须先落盘规格书再编码；打包严格按需触发，仅用户明确要求时才执行，严禁每次改动或收尾自动打包，纯净源码归档与PyInstaller桌面包路径互不覆盖；功能或修复验证通过后须提交并推送且禁止强推
+AGENTS.md[SG6S]: F:定义仓库协作指引、L1/L2分级SDD门禁、自动提交推送、exe改完必编与源码zip按需归档规范及AOCI维护流程 | R:code:docs/CONSTITUTION.md,code:docs/SPEC_TEMPLATE.md,code:run.py,code:packaging/build_portable.py | A:- | S:L2改动须先落盘规格书再编码；改完逻辑或界面并测通后必重编dist exe且清build与spec；打包专指桌面源码zip，仅用户明确要求时执行；验证通过须提交推送且禁强推
 requirements.txt[FV5T]: F:声明项目本地虚拟环境所需的Web框架、图像处理、桌面窗口、测试及PyInstaller打包依赖清单 | R:- | A:- | S:依赖统一安装至项目根目录.venv隔离环境，python-multipart为FastAPI表单上传必需，pywebview支撑桌面窗口模式
 run.py[EG8M]: F:统一启动本地FastAPI服务并按auto/desktop/browser或无头模式拉起pywebview桌面窗或系统浏览器，暴露原生存盘桥接与受控关服 | R:code:app/jobs.py,code:app/main.py,code:app/packs.py,code:app/renderer.py,code:app/runtime.py | A:main,DesktopApi,DesktopApi.save_job_output,DesktopApi.save_text_file | S:PyInstaller --noconsole下stdout/stderr为None，启动首步重定向至app.log并置uvicorn log_config=None防崩溃；_run_desktop_window仅在窗口正常关闭后置server.should_exit=True，初始化失败回退浏览器绝不误杀服务；回退后动态开启can_shutdown并短超时join支持Ctrl+C；冻结态缺FFmpeg弹窗中止；退出finally强制清理活跃FFmpeg
 
@@ -37,7 +37,7 @@ SPEC_TEMPLATE.md[SG4T]: F:提供L2跨模块新功能规格书的标准精简模�
 005-nle-workbench-ui.md[SB5T]: F:记录四区缝合剪辑工作台UI、时间轴纯计算模块、长视频缩放与刻度虚拟化、左栏双Tab、折叠属性栏、贴图框美化及键盘无障碍规格与验收结果 | R:code:docs/CONSTITUTION.md,code:web/timeline-core.js,code:web/index.html,code:web/style.css,code:web/app.js | A:- | S:已锁定DEC-UI-1左栏双Tab、DEC-UI-2非打轴Space播控与DEC-UI-3贴图框仅拖拽显示坐标且近顶下翻；AC-4/5受沙箱禁eval标注部分实测；零构建且不改后端
 
 ===/<repository>/packaging/===
-build_portable.py[OV7S]: F:通过PyInstaller打包Windows无黑框独立便携桌面目录，拷贝内置FFmpeg、素材包并生成浏览器回退脚本与使用说明 | R:code:run.py,code:bin/FFMPEG_LICENSE.txt,code:web/index.html,code:packs/使用说明.txt | A:APP_NAME,main | S:打包前强检项目bin/ffmpeg.exe与ffprobe.exe否则非零退出；须显式hidden-import uvicorn核心模块并collect-all webview/clr_loader/pythonnet；浏览器回退bat必须GBK编码防cmd乱码，使用说明注明网页右上角退出本地服务；packs/置于exe同级方便增删
+build_portable.py[OV7S]: F:通过PyInstaller编译Windows无黑框独立便携桌面目录，拷贝内置FFmpeg与素材包、生成浏览器回退脚本与新版使用说明并自动清理中间缓存 | R:code:run.py,code:bin/FFMPEG_LICENSE.txt,code:web/index.html,code:packs/使用说明.txt | A:APP_NAME,main | S:编译前强检bin/ffmpeg.exe与ffprobe.exe；须显式hidden-import uvicorn核心模块并collect-all webview/clr_loader/pythonnet；回退bat须GBK编码防乱码，使用说明对应四区工作台与双模式空格；结束自动删build与.spec防堆积
 
 ===/<repository>/packs/===
 使用说明.txt[SU2T]: F:向用户说明packs目录下每个子文件夹对应一套独立素材包的放置与刷新用法 | R:code:app/packs.py | A:- | S:打包时随packs/一并分发给终端用户
