@@ -1,6 +1,19 @@
 (() => {
+  const TC = window.MusecTimelineCore;
+
   // === DOM References ===
   const studioApp = document.getElementById("studioApp");
+  const leftPanelTabs = document.getElementById("leftPanelTabs");
+  const leftAssetsPane = document.getElementById("leftAssetsPane");
+  const leftSourcePane = document.getElementById("leftSourcePane");
+  const assetsMissingDot = document.getElementById("assetsMissingDot");
+  const inspectorPanel = document.getElementById("inspectorPanel");
+  const inspectorToggleBtn = document.getElementById("inspectorToggleBtn");
+  const inspectorSummaryText = document.getElementById("inspectorSummaryText");
+  const sumVideo = document.getElementById("sumVideo");
+  const sumTimeline = document.getElementById("sumTimeline");
+  const sumAssets = document.getElementById("sumAssets");
+  const sumMissing = document.getElementById("sumMissing");
   const healthBadge = document.getElementById("healthBadge");
   const themeToggleBtn = document.getElementById("themeToggleBtn");
   const themeToggleText = document.getElementById("themeToggleText");
@@ -86,12 +99,16 @@
 
   const timelineDock = document.getElementById("timelineDock");
   const tlResizer = document.getElementById("tlResizer");
+  const tapControlsWrap = document.getElementById("tapControlsWrap");
   const tapToolbarGroup = document.getElementById("tapToolbarGroup");
   const tlZoomGroup = document.getElementById("tlZoomGroup");
   const tlZoomOutBtn = document.getElementById("tlZoomOutBtn");
   const tlZoomFitBtn = document.getElementById("tlZoomFitBtn");
   const tlZoomInBtn = document.getElementById("tlZoomInBtn");
   const tlViewTabs = document.getElementById("tlViewTabs");
+  const tlMoreMenu = document.getElementById("tlMoreMenu");
+  const tlMoreBtn = document.getElementById("tlMoreBtn");
+  const tlMorePop = document.getElementById("tlMorePop");
   const tlTrackView = document.getElementById("tlTrackView");
   const tlScroll = document.getElementById("tlScroll");
   const tlContent = document.getElementById("tlContent");
@@ -129,8 +146,6 @@
     "rgba(127, 174, 69, 0.85)",
     "rgba(201, 105, 63, 0.85)",
   ];
-  const TL_MIN_PX_PER_SEC = 20;
-  const TL_MAX_PX_PER_SEC = 400;
   const TL_MIN_HEIGHT = 160;
   const TL_MAX_HEIGHT = 420;
 
@@ -150,7 +165,7 @@
     assetSource: "pack", // "pack" | "upload"
     packs: [],
     selectedPack: "",
-    // normCode -> { url, width, height, displayCode }
+    // normCode -> { url, stillUrl, isGif, width, height, displayCode }
     previewAssetMap: new Map(),
     uploadedFiles: [],
     uploadedBlobUrls: [],
@@ -173,14 +188,40 @@
     lastRenderedPack: null,
     isRendering: false,
 
-    // Visual timeline & workbench dock state (Spec: musec-ui-1)
+    // Visual timeline, caching & responsive workbench state (Spec 005)
     pxPerSec: 0, // 0 = auto-fit to track viewport width
     tlView: "track", // "track" | "list"
+    leftTab: "assets", // "assets" | "source"
+    inspectorOpen: false,
     timelineHeight: 200,
     playheadRaf: null,
+    trackRenderRaf: null,
+    rulerScrollRaf: null,
+    trackDirty: false,
+    lastTrackScrollWidth: 0,
     activeClipId: null,
     rulerScrubPointerId: null,
     resizerDrag: null,
+    isScrubbingSlider: false,
+
+    timelineVersion: 0,
+    resolvedCache: null,
+    resolvedCacheVersion: -1,
+    resolvedCacheDur: -1,
+    resolvedCacheLen: -1,
+    trackLayout: {
+      totalMs: 10000,
+      pps: 100,
+      contentW: 640,
+      minorStep: 0.2,
+      majorStep: 1,
+      showTenths: false,
+      tickWinMinPx: -1,
+      tickWinMaxPx: -1,
+    },
+    lastTimeDisplayStr: "",
+    lastOverlayActiveKey: "",
+    lastFocusedBeforeModal: null,
   };
 
   // === Helpers ===
@@ -263,17 +304,48 @@
     }
   }
 
+  function getModalFocusableElements() {
+    if (!exportDialog) return [];
+    return Array.from(
+      exportDialog.querySelectorAll('button:not(:disabled), [href], video[controls], input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null);
+  }
+
   function openExportDialog() {
     if (!exportDialog) return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.lastFocusedBeforeModal =
+      prev && prev !== document.body && !prev.disabled ? prev : null;
     exportDialog.classList.remove("hidden");
+    if (closeExportDialogBtn) {
+      closeExportDialogBtn.focus();
+    }
   }
 
   function closeExportDialog() {
     if (!exportDialog) return;
+    const wasOpen = isExportDialogOpen();
     exportDialog.classList.add("hidden");
     if (previewVideo && !previewVideo.paused) {
       previewVideo.pause();
     }
+    if (wasOpen) {
+      const target =
+        state.lastFocusedBeforeModal &&
+        document.body.contains(state.lastFocusedBeforeModal) &&
+        !state.lastFocusedBeforeModal.disabled &&
+        state.lastFocusedBeforeModal.offsetParent !== null
+          ? state.lastFocusedBeforeModal
+          : openResultBtn && !openResultBtn.classList.contains("hidden")
+            ? openResultBtn
+            : renderBtn;
+      if (target && typeof target.focus === "function") {
+        try {
+          target.focus();
+        } catch (_err) {}
+      }
+    }
+    state.lastFocusedBeforeModal = null;
   }
 
   function isExportDialogOpen() {
@@ -283,6 +355,98 @@
   function closeSpeedMenu() {
     if (speedGroup) {
       speedGroup.classList.add("hidden");
+    }
+    if (speedMenuBtn) {
+      speedMenuBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function closeTlMoreMenu() {
+    if (tlMorePop) {
+      tlMorePop.classList.remove("is-open");
+    }
+    if (tlMoreBtn) {
+      tlMoreBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function setLeftTab(tab, persist = true) {
+    const next = tab === "source" ? "source" : "assets";
+    state.leftTab = next;
+    if (leftPanelTabs) {
+      for (const b of leftPanelTabs.querySelectorAll("button[data-left-tab]")) {
+        const active = b.dataset.leftTab === next;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      }
+    }
+    if (leftAssetsPane) leftAssetsPane.classList.toggle("hidden", next !== "assets");
+    if (leftSourcePane) leftSourcePane.classList.toggle("hidden", next !== "source");
+    if (persist) {
+      try {
+        localStorage.setItem("musec_left_tab", next);
+      } catch (_err) {}
+    }
+  }
+
+  function setInspectorOpen(open, persist = true) {
+    const next = Boolean(open);
+    state.inspectorOpen = next;
+    if (inspectorPanel) inspectorPanel.classList.toggle("is-open", next);
+    if (inspectorToggleBtn) inspectorToggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (persist) {
+      try {
+        localStorage.setItem("musec_inspector_open", next ? "1" : "0");
+      } catch (_err) {}
+    }
+    recalcViewportRect();
+  }
+
+  function syncPlayPauseButtonUi(isPlaying) {
+    const playIcon = playPauseBtn.querySelector(".icon-play");
+    const pauseIcon = playPauseBtn.querySelector(".icon-pause");
+    if (playIcon) playIcon.classList.toggle("hidden", isPlaying);
+    if (pauseIcon) pauseIcon.classList.toggle("hidden", !isPlaying);
+    playPauseBtn.setAttribute("aria-label", isPlaying ? "暂停" : "播放");
+    playPauseBtn.title = isPlaying ? "暂停" : "播放";
+    if (videoStage) videoStage.classList.toggle("is-playing", isPlaying);
+  }
+
+  function updateOutputSummary() {
+    if (sumVideo) {
+      if (state.videoWidth > 0 && state.videoHeight > 0 && state.videoDurationMs > 0) {
+        sumVideo.textContent = `${state.videoWidth}×${state.videoHeight} · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
+      } else if (state.sourceFile) {
+        sumVideo.textContent = state.sourceFile.name;
+      } else {
+        sumVideo.textContent = "未加载";
+      }
+    }
+    if (sumTimeline) {
+      sumTimeline.textContent = `${state.timeline.length} 条`;
+    }
+    if (sumAssets) {
+      if (state.assetSource === "pack") {
+        sumAssets.textContent = state.selectedPack ? `${state.selectedPack} (${state.previewAssetMap.size})` : "未选素材包";
+      } else {
+        sumAssets.textContent = `临时图片 (${state.previewAssetMap.size})`;
+      }
+    }
+    if (sumMissing) {
+      const needed = getReferencedCodesForCheck();
+      if (needed.length === 0) {
+        sumMissing.textContent = "待添加时间点";
+        sumMissing.className = "";
+      } else {
+        const missing = needed.filter((c) => !state.previewAssetMap.has(normCode(c)));
+        if (missing.length === 0) {
+          sumMissing.textContent = `${needed.length} 个编码齐备`;
+          sumMissing.className = "is-ok";
+        } else {
+          sumMissing.textContent = `缺 ${missing.length} 个`;
+          sumMissing.className = "is-warn";
+        }
+      }
     }
   }
 
@@ -424,9 +588,10 @@
       await rebuildPreviewAssetMap();
       renderPackChips();
       updateMissingCheck();
-      renderTrackView();
-      updateOverlayVisual();
+      scheduleTrackRender();
+      updateOverlayVisual(true);
       updateRenderButtonLabel();
+      updateOutputSummary();
     } catch (err) {
       packsDirHint.textContent = `读取素材包失败：${err.message}`;
     }
@@ -484,20 +649,60 @@
     });
   }
 
+  function ensureStillThumbnail(assetEntry) {
+    if (!assetEntry) return Promise.resolve("");
+    if (assetEntry.stillUrl) return Promise.resolve(assetEntry.stillUrl);
+    if (assetEntry.stillPromise) return assetEntry.stillPromise;
+    assetEntry.stillPromise = new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 44;
+          canvas.height = 44;
+          const ctx = canvas.getContext("2d");
+          if (ctx && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const scale = Math.min(44 / img.naturalWidth, 44 / img.naturalHeight);
+            const dw = img.naturalWidth * scale;
+            const dh = img.naturalHeight * scale;
+            ctx.drawImage(img, (44 - dw) / 2, (44 - dh) / 2, dw, dh);
+            assetEntry.stillUrl = canvas.toDataURL("image/png");
+            resolve(assetEntry.stillUrl);
+            return;
+          }
+        } catch (_err) {}
+        assetEntry.stillUrl = assetEntry.url;
+        resolve(assetEntry.url);
+      };
+      img.onerror = () => {
+        assetEntry.stillUrl = assetEntry.url;
+        resolve(assetEntry.url);
+      };
+      img.src = assetEntry.url;
+    });
+    return assetEntry.stillPromise;
+  }
+
   async function rebuildPreviewAssetMap() {
     for (const url of state.uploadedBlobUrls) URL.revokeObjectURL(url);
     state.uploadedBlobUrls = [];
     state.previewAssetMap.clear();
     state.currentPreviewImgUrl = "";
+    state.lastOverlayActiveKey = "";
 
     if (state.assetSource === "pack") {
       const pack = state.packs.find((p) => p.name === state.selectedPack);
       if (!pack) return;
       const rev = encodeURIComponent(pack.revision || String(Date.now()));
       for (const code of pack.codes) {
+        const filename = String((pack.code_to_filename && pack.code_to_filename[code]) || "");
+        const isGif = filename.toLowerCase().endsWith(".gif");
         const url = `/api/packs/${encodeURIComponent(pack.name)}/preview/${encodeURIComponent(code)}?v=${rev}`;
         state.previewAssetMap.set(normCode(code), {
           url,
+          stillUrl: isGif ? null : url,
+          stillPromise: null,
+          isGif,
           displayCode: code,
           width: null,
           height: null,
@@ -515,10 +720,14 @@
       for (const file of state.uploadedFiles) {
         const stem = file.name.replace(/\.[^.]+$/, "");
         if (!stem) continue;
+        const isGif = file.name.toLowerCase().endsWith(".gif") || file.type === "image/gif";
         const blobUrl = URL.createObjectURL(file);
         state.uploadedBlobUrls.push(blobUrl);
         state.previewAssetMap.set(normCode(stem), {
           url: blobUrl,
+          stillUrl: isGif ? null : blobUrl,
+          stillPromise: null,
+          isGif,
           displayCode: stem,
           width: null,
           height: null,
@@ -558,10 +767,13 @@
     const needed = getReferencedCodesForCheck();
     if (needed.length === 0) {
       missingCheckBar.classList.add("hidden");
+      if (assetsMissingDot) assetsMissingDot.classList.add("hidden");
+      updateOutputSummary();
       return;
     }
     const missing = needed.filter((code) => !state.previewAssetMap.has(normCode(code)));
     missingCheckBar.classList.remove("hidden");
+    if (assetsMissingDot) assetsMissingDot.classList.toggle("hidden", missing.length === 0);
     if (missing.length === 0) {
       missingCheckBar.className = "check-bar ok";
       missingCheckBar.textContent = `对照检查通过：当前所需的 ${needed.length} 个编码在素材里全部齐备！`;
@@ -569,6 +781,7 @@
       missingCheckBar.className = "check-bar warn";
       missingCheckBar.textContent = `当前素材缺少以下 ${missing.length} 个编码（合成时将自动留空）：${missing.join("、")}`;
     }
+    updateOutputSummary();
   }
 
   // === Source Video Loading & Background Session Caching ===
@@ -590,9 +803,12 @@
     state.videoWidth = 0;
     state.videoHeight = 0;
     state.videoDurationMs = 0;
+    state.pxPerSec = 0;
+    markTimelineDirty();
     closeExportDialog();
     if (openResultBtn) openResultBtn.classList.add("hidden");
     updateRenderButtonLabel();
+    updateOutputSummary();
 
     if (state.localVideoUrl) URL.revokeObjectURL(state.localVideoUrl);
     state.localVideoUrl = URL.createObjectURL(file);
@@ -604,7 +820,7 @@
     videoMetaBadge.textContent = "读取视频信息…";
     videoCacheHint.textContent = "正在后台缓存源视频以便后续免重传换包…";
     updateTapHud();
-    renderTrackView();
+    scheduleTrackRender();
 
     // Upload in background to establish reusable video_id session (race-safe via seq + AbortController)
     state.videoUploading = true;
@@ -620,12 +836,14 @@
           state.videoWidth = data.width || state.videoWidth;
           state.videoHeight = data.height || state.videoHeight;
           state.videoDurationMs = data.duration_ms || state.videoDurationMs;
+          markTimelineDirty();
           videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
           videoCacheHint.textContent = "源视频已就绪：切换素材包或改坐标可直接重新导出，无需重传";
           recalcViewportRect();
           renderTimelineTable();
-          updateOverlayVisual();
+          updateOverlayVisual(true);
           updateRenderButtonLabel();
+          updateOutputSummary();
         } else {
           videoCacheHint.textContent = "本地预览可用（合成时将随任务上传源视频）";
         }
@@ -650,6 +868,7 @@
     if (!state.videoDurationMs && Number.isFinite(sourceVideo.duration)) {
       state.videoDurationMs = Math.round(sourceVideo.duration * 1000);
     }
+    markTimelineDirty();
     videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
     playPauseBtn.disabled = false;
     seekBackBtn.disabled = false;
@@ -661,8 +880,9 @@
     updateTimeUi();
     updateTapHud();
     renderTimelineTable();
-    updateOverlayVisual();
+    updateOverlayVisual(true);
     updatePlayheadPosition(false);
+    updateOutputSummary();
   });
 
   function togglePlayPause() {
@@ -694,6 +914,22 @@
     updatePlayheadPosition(false);
   });
 
+  seekSlider.addEventListener("pointerdown", () => {
+    state.isScrubbingSlider = true;
+  });
+  window.addEventListener("pointerup", () => {
+    if (state.isScrubbingSlider) {
+      state.isScrubbingSlider = false;
+      updateTimeUi();
+    }
+  });
+  window.addEventListener("pointercancel", () => {
+    state.isScrubbingSlider = false;
+  });
+  seekSlider.addEventListener("change", () => {
+    state.isScrubbingSlider = false;
+    updateTimeUi();
+  });
   seekSlider.addEventListener("input", () => {
     if (!Number.isFinite(sourceVideo.duration) || sourceVideo.duration <= 0) return;
     sourceVideo.currentTime = (Number(seekSlider.value) / 1000) * sourceVideo.duration;
@@ -704,15 +940,15 @@
   });
 
   sourceVideo.addEventListener("play", () => {
-    playPauseBtn.textContent = "暂停";
+    syncPlayPauseButtonUi(true);
     startPlayheadLoop();
   });
   sourceVideo.addEventListener("pause", () => {
-    playPauseBtn.textContent = "播放";
+    syncPlayPauseButtonUi(false);
     stopPlayheadLoop();
   });
   sourceVideo.addEventListener("ended", () => {
-    playPauseBtn.textContent = "播放";
+    syncPlayPauseButtonUi(false);
     stopPlayheadLoop();
   });
   sourceVideo.addEventListener("seeked", () => {
@@ -722,6 +958,7 @@
     updatePlayheadPosition(false);
   });
   sourceVideo.addEventListener("timeupdate", () => {
+    if (state.playheadRaf !== null) return;
     updateTimeUi();
     updateOverlayVisual();
     highlightActiveTimelineRow();
@@ -731,8 +968,12 @@
   function updateTimeUi() {
     const cur = sourceVideo.currentTime || 0;
     const dur = Number.isFinite(sourceVideo.duration) ? sourceVideo.duration : state.videoDurationMs / 1000;
-    timeDisplay.textContent = `${formatClock(cur)} / ${formatClock(dur)}`;
-    if (dur > 0) {
+    const nextText = `${formatClock(cur)} / ${formatClock(dur)}`;
+    if (nextText !== state.lastTimeDisplayStr) {
+      state.lastTimeDisplayStr = nextText;
+      timeDisplay.textContent = nextText;
+    }
+    if (dur > 0 && !state.isScrubbingSlider) {
       seekSlider.value = String(Math.round((cur / dur) * 1000));
     }
   }
@@ -740,7 +981,10 @@
   if (speedMenuBtn) {
     speedMenuBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      speedGroup.classList.toggle("hidden");
+      const willOpen = speedGroup.classList.contains("hidden");
+      closeTlMoreMenu();
+      speedGroup.classList.toggle("hidden", !willOpen);
+      speedMenuBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
       speedMenuBtn.blur();
     });
   }
@@ -752,7 +996,9 @@
     state.playbackRate = rate;
     sourceVideo.playbackRate = rate;
     for (const b of speedGroup.querySelectorAll("button")) {
-      b.classList.toggle("active", b === btn);
+      const active = b === btn;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-checked", active ? "true" : "false");
     }
     if (speedMenuLabel) {
       speedMenuLabel.textContent = btn.textContent.trim();
@@ -764,6 +1010,9 @@
   document.addEventListener("click", (e) => {
     if (speedGroup && !speedGroup.classList.contains("hidden") && !e.target.closest(".speed-menu")) {
       closeSpeedMenu();
+    }
+    if (tlMorePop && tlMorePop.classList.contains("is-open") && !e.target.closest("#tlMoreMenu")) {
+      closeTlMoreMenu();
     }
   });
 
@@ -792,7 +1041,6 @@
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => recalcViewportRect()).observe(videoStage);
   }
-  window.addEventListener("resize", recalcViewportRect);
 
   function computeLayoutBoxPixels(natW, natH) {
     const w0 = Math.max(1, natW || 200);
@@ -827,13 +1075,37 @@
     const drawW = dims.boxW || dims.w;
     const drawH = dims.boxH || dims.h;
 
+    const leftPx = x * scale;
     const topPx = y * scale;
-    stickerBox.style.left = `${x * scale}px`;
+    const boxW = Math.max(18, drawW * scale);
+    const boxH = Math.max(18, drawH * scale);
+    const vpW = state.viewportRect.width || 0;
+    const vpH = state.viewportRect.height || 0;
+    const nearTop = topPx < 26;
+    const clampInside = nearTop && vpH > 0 && topPx + boxH > vpH - 26;
+    const alignRight = vpW > 0 && leftPx + 148 > vpW;
+
+    stickerBox.style.left = `${leftPx}px`;
     stickerBox.style.top = `${topPx}px`;
-    stickerBox.style.width = `${Math.max(18, drawW * scale)}px`;
-    stickerBox.style.height = `${Math.max(18, drawH * scale)}px`;
-    stickerBox.classList.toggle("hud-inside", topPx < 26);
-    stickerHud.textContent = `X:${x} Y:${y} · ${dims.w}×${dims.h}px`;
+    stickerBox.style.width = `${boxW}px`;
+    stickerBox.style.height = `${boxH}px`;
+    stickerBox.classList.toggle("hud-inside", nearTop);
+    stickerBox.classList.toggle("hud-clamp-in", clampInside);
+    stickerBox.classList.toggle("hud-align-right", alignRight);
+    stickerHud.textContent = `X:${x} Y:${y} · ${dims.w}×${dims.h}`;
+
+    if (inspectorSummaryText) {
+      const mode = scaleMode.value;
+      const scaleLabel =
+        mode === "ratio"
+          ? `${(parseFloat(scaleRatio.value) || 1).toFixed(2)}×`
+          : mode === "width"
+            ? `W${dims.w}`
+            : mode === "height"
+              ? `H${dims.h}`
+              : `${dims.w}×${dims.h}`;
+      inspectorSummaryText.textContent = `X:${x} · Y:${y} · ${scaleLabel}`;
+    }
 
     if (state.videoWidth > 0 && state.videoHeight > 0) {
       const nx = ((x / state.videoWidth) * 100).toFixed(1);
@@ -855,9 +1127,14 @@
     return null;
   }
 
-  function updateOverlayVisual() {
+  function updateOverlayVisual(force = false) {
     const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
     const active = findActiveTimelineEntry(curMs);
+    const activeKey = active ? `${active.entry.id}:${active.entry.code}` : "none";
+    if (!force && activeKey === state.lastOverlayActiveKey) {
+      return;
+    }
+    state.lastOverlayActiveKey = activeKey;
 
     let assetEntry = null;
     let isLive = false;
@@ -911,7 +1188,7 @@
   stickerBox.addEventListener("pointerdown", (e) => {
     if (!state.viewportRect.scale) return;
     e.preventDefault();
-    const isResize = e.target === resizeHandle;
+    const isResize = e.target === resizeHandle || resizeHandle.contains(e.target);
     const dims = computeLayoutBoxPixels(state.currentNaturalSize.width, state.currentNaturalSize.height);
     dragState = {
       type: isResize ? "resize" : "move",
@@ -923,6 +1200,7 @@
       startW: dims.boxW || dims.w,
       startH: dims.boxH || dims.h,
     };
+    stickerBox.classList.add("is-dragging");
     stickerBox.setPointerCapture(e.pointerId);
   });
 
@@ -972,6 +1250,7 @@
       try {
         stickerBox.releasePointerCapture(e.pointerId);
       } catch (_err) {}
+      stickerBox.classList.remove("is-dragging");
       dragState = null;
     }
   }
@@ -1029,7 +1308,9 @@
     nextCodeDisplay.textContent = cur + 1 < len ? state.queueCodes[cur + 1] : "—";
     queueProgressText.textContent = `清单进度：${cur} / ${len}`;
 
-    if (tapToolbarGroup) {
+    if (tapControlsWrap) {
+      tapControlsWrap.classList.toggle("is-muted", state.timelineMode !== "tap");
+    } else if (tapToolbarGroup) {
       tapToolbarGroup.classList.toggle("is-muted", state.timelineMode !== "tap");
     }
     if (nextBeatOverlay && nextBeatCode) {
@@ -1041,20 +1322,31 @@
     }
   }
 
+  function markTimelineDirty() {
+    state.timelineVersion += 1;
+    state.resolvedCache = null;
+    state.lastOverlayActiveKey = "";
+  }
+
   function getResolvedTimeline() {
-    const sorted = [...state.timeline].sort((a, b) => a.startMs - b.startMs || a.id - b.id);
-    const totalDur = state.videoDurationMs || (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
-    return sorted.map((item, idx) => {
-      let computedEndMs = item.endMs;
-      if (computedEndMs == null) {
-        if (idx + 1 < sorted.length) {
-          computedEndMs = sorted[idx + 1].startMs;
-        } else {
-          computedEndMs = totalDur;
-        }
-      }
-      return { ...item, computedEndMs };
-    });
+    const totalDur =
+      state.videoDurationMs ||
+      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const durKey = totalDur == null ? -1 : totalDur;
+    if (
+      state.resolvedCache &&
+      state.resolvedCacheVersion === state.timelineVersion &&
+      state.resolvedCacheDur === durKey &&
+      state.resolvedCacheLen === state.timeline.length
+    ) {
+      return state.resolvedCache;
+    }
+    const resolved = TC.resolveTimeline(state.timeline, totalDur);
+    state.resolvedCache = resolved;
+    state.resolvedCacheVersion = state.timelineVersion;
+    state.resolvedCacheDur = durKey;
+    state.resolvedCacheLen = state.timeline.length;
+    return resolved;
   }
 
   function stampNextCode() {
@@ -1065,7 +1357,9 @@
     hideError();
     parseQueueText();
     if (state.queueCodes.length === 0) {
-      showError("请先在上方输入框填入按顺序排好的编码清单。");
+      setLeftTab("source");
+      codeQueueInput.focus();
+      showError("请先在左侧「时间轴来源」填入按顺序排好的编码清单。");
       return;
     }
     if (state.queueCursor >= state.queueCodes.length) {
@@ -1082,11 +1376,12 @@
       code,
       fromQueue: true,
     });
+    markTimelineDirty();
     state.queueCursor += 1;
     updateTapHud();
     renderTimelineTable();
     updateMissingCheck();
-    updateOverlayVisual();
+    updateOverlayVisual(true);
   }
 
   function stampClearPoint() {
@@ -1103,8 +1398,10 @@
       code: "",
       fromQueue: false,
     });
+    markTimelineDirty();
     renderTimelineTable();
-    updateOverlayVisual();
+    updateOutputSummary();
+    updateOverlayVisual(true);
   }
 
   function undoLastStamp() {
@@ -1115,6 +1412,7 @@
       if (state.timeline[i].id > state.timeline[maxIdx].id) maxIdx = i;
     }
     const [removed] = state.timeline.splice(maxIdx, 1);
+    markTimelineDirty();
     if (removed.fromQueue && state.queueCursor > 0) {
       state.queueCursor -= 1;
     }
@@ -1125,7 +1423,7 @@
     updateTapHud();
     renderTimelineTable();
     updateMissingCheck();
-    updateOverlayVisual();
+    updateOverlayVisual(true);
   }
 
   function renderTimelineTable() {
@@ -1141,7 +1439,8 @@
       emptyTd.textContent = "还没有时间点：填好编码清单后播放视频敲空格，或导入已有文件。";
       emptyTr.appendChild(emptyTd);
       timelineBody.appendChild(emptyTr);
-      renderTrackView();
+      updateOutputSummary();
+      scheduleTrackRender();
       return;
     }
 
@@ -1183,8 +1482,9 @@
           const target = state.timeline.find((e) => e.id === row.id);
           if (target) {
             target.endMs = null;
+            markTimelineDirty();
             renderTimelineTable();
-            updateOverlayVisual();
+            updateOverlayVisual(true);
           }
           autoBtn.blur();
         });
@@ -1249,15 +1549,53 @@
         updateOverlayVisual();
       });
 
+      startInput.addEventListener("change", () => {
+        const sec = parseFloat(startInput.value);
+        if (!Number.isFinite(sec) || sec < 0) return;
+        const target = state.timeline.find((e) => e.id === row.id);
+        if (target) {
+          target.startMs = Math.round(sec * 1000);
+          if (target.endMs != null && target.startMs >= target.endMs) {
+            target.endMs = null;
+          }
+          markTimelineDirty();
+          renderTimelineTable();
+          updateOverlayVisual(true);
+        }
+      });
+
+      endInput.addEventListener("change", () => {
+        const target = state.timeline.find((e) => e.id === row.id);
+        if (!target) return;
+        const raw = endInput.value.trim();
+        if (!raw) {
+          hideError();
+          target.endMs = null;
+        } else {
+          const sec = parseFloat(raw);
+          if (!Number.isFinite(sec) || sec * 1000 <= target.startMs) {
+            showError("结束时间必须大于开始时间，已恢复原值。");
+            renderTimelineTable();
+            return;
+          }
+          hideError();
+          target.endMs = Math.round(sec * 1000);
+        }
+        markTimelineDirty();
+        renderTimelineTable();
+        updateOverlayVisual(true);
+      });
+
       codeInput.addEventListener("change", () => {
         const target = state.timeline.find((e) => e.id === row.id);
         if (target) {
           const val = codeInput.value.trim();
           target.code = isClearToken(val) ? "" : val;
           codeInput.value = target.code;
+          markTimelineDirty();
           updateMissingCheck();
-          renderTrackView();
-          updateOverlayVisual();
+          scheduleTrackRender();
+          updateOverlayVisual(true);
         }
       });
 
@@ -1265,7 +1603,7 @@
         if (sourceVideo.src) {
           sourceVideo.currentTime = row.startMs / 1000;
           updateTimeUi();
-          updateOverlayVisual();
+          updateOverlayVisual(true);
           highlightActiveTimelineRow();
           updatePlayheadPosition(false);
         }
@@ -1274,16 +1612,18 @@
 
       delBtn.addEventListener("click", () => {
         state.timeline = state.timeline.filter((e) => e.id !== row.id);
+        markTimelineDirty();
         renderTimelineTable();
         updateMissingCheck();
-        updateOverlayVisual();
+        updateOverlayVisual(true);
       });
 
       timelineBody.appendChild(tr);
     });
 
     highlightActiveTimelineRow();
-    renderTrackView();
+    updateOutputSummary();
+    scheduleTrackRender();
   }
 
   function highlightActiveTimelineRow() {
@@ -1297,89 +1637,42 @@
     syncActiveClipHighlight(activeId);
   }
 
-  // === Visual Timeline Track View (Spec: musec-ui-1 §4) ===
+  // === Visual Timeline Track View (Spec 005, powered by MusecTimelineCore) ===
   function getClipColor(code) {
-    const key = normCode(code);
-    let hash = 2166136261;
-    for (let i = 0; i < key.length; i++) {
-      hash ^= key.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    return CLIP_PALETTE[Math.abs(hash) % CLIP_PALETTE.length];
+    return CLIP_PALETTE[TC.clipColorIndex(code, CLIP_PALETTE.length)];
   }
 
   function getTrackTotalDurationMs(resolvedArg = null) {
     const resolved = resolvedArg || getResolvedTimeline();
     const vidDur =
       state.videoDurationMs || (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : 0);
-    let maxEntryEnd = 0;
-    for (const ev of resolved) {
-      const candidateEnd = ev.computedEndMs != null ? ev.computedEndMs : ev.startMs + 1000;
-      if (candidateEnd > maxEntryEnd) maxEntryEnd = candidateEnd;
-      if (ev.startMs + 500 > maxEntryEnd) maxEntryEnd = ev.startMs + 500;
-    }
-    if (vidDur > 0) {
-      return Math.max(1000, vidDur, maxEntryEnd);
-    }
-    if (resolved.length > 0) {
-      return Math.max(2000, maxEntryEnd + 2000);
-    }
-    return 10000;
+    return TC.getTrackTotalDurationMs(resolved, vidDur);
   }
 
   function getEffectivePxPerSec(totalMs) {
-    if (state.pxPerSec > 0) {
-      return Math.max(TL_MIN_PX_PER_SEC, Math.min(TL_MAX_PX_PER_SEC, state.pxPerSec));
-    }
     const scrollW = tlScroll ? tlScroll.clientWidth : 640;
-    const usableW = Math.max(240, scrollW - 44);
-    const totalSec = Math.max(1, totalMs / 1000);
-    const fit = usableW / totalSec;
-    return Math.max(2, Math.min(TL_MAX_PX_PER_SEC, fit));
-  }
-
-  function formatRulerTime(sec, showTenths) {
-    const safe = Math.max(0, sec);
-    const m = Math.floor(safe / 60);
-    const rem = safe - m * 60;
-    if (showTenths && Math.abs(rem - Math.round(rem)) > 0.01) {
-      const sInt = Math.floor(rem);
-      const tenths = Math.round((rem - sInt) * 10);
-      return `${String(m).padStart(2, "0")}:${String(sInt).padStart(2, "0")}.${tenths}`;
-    }
-    const whole = Math.round(safe);
-    const wm = Math.floor(whole / 60);
-    const ws = whole % 60;
-    return `${String(wm).padStart(2, "0")}:${String(ws).padStart(2, "0")}`;
+    return TC.getEffectivePxPerSec(state.pxPerSec, totalMs, scrollW);
   }
 
   function renderRuler(totalMs, pps) {
     if (!tlRuler) return;
-    tlRuler.textContent = "";
-    const steps = [
-      { major: 0.5, minor: 0.1 },
-      { major: 1, minor: 0.2 },
-      { major: 2, minor: 0.5 },
-      { major: 5, minor: 1 },
-      { major: 10, minor: 2 },
-      { major: 30, minor: 5 },
-      { major: 60, minor: 10 },
-    ];
-    let chosen = steps[steps.length - 1];
-    for (const s of steps) {
-      if (s.major * pps >= 58) {
-        chosen = s;
-        break;
-      }
-    }
+    const chosen = TC.pickRulerStep(pps);
     const minorStep = chosen.minor;
     const ratio = Math.max(1, Math.round(chosen.major / minorStep));
-    const totalSec = totalMs / 1000;
-    const totalTicks = Math.floor(totalSec / minorStep + 1e-6);
-    const frag = document.createDocumentFragment();
     const showTenths = chosen.major < 1;
+    const scrollLeft = tlScroll ? tlScroll.scrollLeft : 0;
+    const viewW = tlScroll ? tlScroll.clientWidth : 640;
+    const range = TC.computeVisibleTickRange(totalMs, pps, minorStep, scrollLeft, viewW);
 
-    for (let k = 0; k <= totalTicks; k++) {
+    state.trackLayout.minorStep = minorStep;
+    state.trackLayout.majorStep = chosen.major;
+    state.trackLayout.showTenths = showTenths;
+    state.trackLayout.tickWinMinPx = range.windowMinPx;
+    state.trackLayout.tickWinMaxPx = range.windowMaxPx;
+
+    tlRuler.textContent = "";
+    const frag = document.createDocumentFragment();
+    for (let k = range.startTick; k <= range.endTick; k++) {
       const sec = k * minorStep;
       const isMajor = k % ratio === 0;
       const tick = document.createElement("div");
@@ -1388,47 +1681,12 @@
       if (isMajor) {
         const label = document.createElement("span");
         label.className = "tl-tick-label";
-        label.textContent = formatRulerTime(sec, showTenths);
+        label.textContent = TC.formatRulerTime(sec, showTenths);
         tick.appendChild(label);
       }
       frag.appendChild(tick);
     }
     tlRuler.appendChild(frag);
-  }
-
-  function mergeIntervals(intervals) {
-    if (intervals.length === 0) return [];
-    const sorted = intervals
-      .filter((iv) => iv[1] > iv[0])
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    if (sorted.length === 0) return [];
-    const merged = [[sorted[0][0], sorted[0][1]]];
-    for (let i = 1; i < sorted.length; i++) {
-      const prev = merged[merged.length - 1];
-      if (sorted[i][0] <= prev[1]) {
-        if (sorted[i][1] > prev[1]) prev[1] = sorted[i][1];
-      } else {
-        merged.push([sorted[i][0], sorted[i][1]]);
-      }
-    }
-    return merged;
-  }
-
-  function subtractIntervals(sourceList, blockers) {
-    if (sourceList.length === 0 || blockers.length === 0) return sourceList;
-    const result = [];
-    for (const [s0, e0] of sourceList) {
-      let cursor = s0;
-      for (const [b0, b1] of blockers) {
-        if (b1 <= cursor) continue;
-        if (b0 >= e0) break;
-        if (b0 > cursor) result.push([cursor, b0]);
-        cursor = Math.max(cursor, b1);
-        if (cursor >= e0) break;
-      }
-      if (cursor < e0) result.push([cursor, e0]);
-    }
-    return result;
   }
 
   function syncActiveClipHighlight(activeId) {
@@ -1450,13 +1708,35 @@
     }
   }
 
+  function scheduleTrackRender() {
+    if (state.tlView !== "track") {
+      state.trackDirty = true;
+      return;
+    }
+    if (state.trackRenderRaf !== null) return;
+    state.trackRenderRaf = requestAnimationFrame(() => {
+      state.trackRenderRaf = null;
+      renderTrackView();
+    });
+  }
+
   function renderTrackView() {
     if (!tlContent || !tlRuler || !tlClips) return;
+    if (state.trackRenderRaf !== null) {
+      cancelAnimationFrame(state.trackRenderRaf);
+      state.trackRenderRaf = null;
+    }
+    state.trackDirty = false;
+
     const resolved = getResolvedTimeline();
     const totalMs = getTrackTotalDurationMs(resolved);
     const pps = getEffectivePxPerSec(totalMs);
     const scrollW = tlScroll ? tlScroll.clientWidth : 640;
-    const contentW = Math.max(scrollW, Math.ceil((totalMs / 1000) * pps) + 44);
+    const contentW = Math.max(scrollW, Math.ceil((totalMs / 1000) * pps) + TC.TL_RIGHT_PAD_PX);
+    state.lastTrackScrollWidth = scrollW;
+    state.trackLayout.totalMs = totalMs;
+    state.trackLayout.pps = pps;
+    state.trackLayout.contentW = contentW;
     tlContent.style.width = `${contentW}px`;
 
     renderRuler(totalMs, pps);
@@ -1486,31 +1766,8 @@
       return;
     }
 
-    const clipIntervals = [];
-    const rawGapIntervals = [];
     const frag = document.createDocumentFragment();
-
-    for (const ev of resolved) {
-      const endMs = ev.computedEndMs != null ? ev.computedEndMs : totalMs;
-      if (ev.code) {
-        clipIntervals.push([ev.startMs, Math.max(ev.startMs, endMs)]);
-      } else if (endMs > ev.startMs) {
-        rawGapIntervals.push([ev.startMs, endMs]);
-      }
-    }
-
-    const mergedClips = mergeIntervals(clipIntervals);
-    for (let i = 0; i + 1 < mergedClips.length; i++) {
-      if (mergedClips[i + 1][0] > mergedClips[i][1]) {
-        rawGapIntervals.push([mergedClips[i][1], mergedClips[i + 1][0]]);
-      }
-    }
-    const lastEv = resolved[resolved.length - 1];
-    if (lastEv && lastEv.code && lastEv.endMs != null && lastEv.endMs < totalMs) {
-      rawGapIntervals.push([lastEv.endMs, totalMs]);
-    }
-
-    const cleanGaps = subtractIntervals(mergeIntervals(rawGapIntervals), mergedClips);
+    const cleanGaps = TC.computeGapIntervals(resolved, totalMs);
     for (const [gStart, gEnd] of cleanGaps) {
       const widthPx = ((gEnd - gStart) / 1000) * pps;
       if (widthPx < 2) continue;
@@ -1533,12 +1790,15 @@
       const leftPx = (ev.startMs / 1000) * pps;
       const widthPx = Math.max(4, ((Math.max(ev.startMs, endMs) - ev.startMs) / 1000) * pps);
 
-      const assetMeta = state.previewAssetMap.get(normCode(ev.code)) || null;
+      const assetKey = normCode(ev.code);
+      const assetMeta = state.previewAssetMap.get(assetKey) || null;
       const isMissing = !assetMeta;
 
       const clipEl = document.createElement("div");
       clipEl.className = "tl-clip";
       clipEl.dataset.entryId = String(ev.id);
+      clipEl.tabIndex = 0;
+      clipEl.setAttribute("role", "button");
       clipEl.style.left = `${leftPx.toFixed(2)}px`;
       clipEl.style.width = `${widthPx.toFixed(2)}px`;
       clipEl.style.setProperty("--clip-color", getClipColor(ev.code));
@@ -1547,13 +1807,22 @@
       if (String(ev.id) === activeId) clipEl.classList.add("is-active");
 
       const endText = ev.computedEndMs != null ? `${formatSec(ev.computedEndMs)}s` : "片尾";
+      clipEl.setAttribute("aria-label", `${ev.code}，${formatSec(ev.startMs)} 到 ${endText}${isMissing ? "，缺图" : ""}`);
       clipEl.title = `${ev.code} · ${formatSec(ev.startMs)}s → ${endText}${ev.endMs != null ? "（固定结束）" : ""}${isMissing ? "（缺图留空）" : ""}`;
 
       if (assetMeta && assetMeta.url && widthPx >= 36) {
         const img = document.createElement("img");
-        img.src = assetMeta.url;
         img.alt = "";
         img.draggable = false;
+        if (assetMeta.stillUrl) {
+          img.src = assetMeta.stillUrl;
+        } else {
+          ensureStillThumbnail(assetMeta).then((stillUrl) => {
+            if (img.isConnected && state.previewAssetMap.get(assetKey) === assetMeta && stillUrl) {
+              img.src = stillUrl;
+            }
+          });
+        }
         clipEl.appendChild(img);
       }
 
@@ -1574,7 +1843,7 @@
         if (sourceVideo.src) {
           sourceVideo.currentTime = ev.startMs / 1000;
           updateTimeUi();
-          updateOverlayVisual();
+          updateOverlayVisual(true);
           updatePlayheadPosition(false);
         }
         const entryIdStr = String(ev.id);
@@ -1588,6 +1857,18 @@
       clipEl.addEventListener("dblclick", (e) => {
         e.stopPropagation();
         focusEntryInListView(String(ev.id));
+      });
+
+      clipEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          clipEl.click();
+        } else if (e.key === "F2") {
+          e.preventDefault();
+          e.stopPropagation();
+          focusEntryInListView(String(ev.id));
+        }
       });
 
       frag.appendChild(clipEl);
@@ -1604,8 +1885,7 @@
       return;
     }
     tlPlayhead.classList.remove("hidden");
-    const totalMs = getTrackTotalDurationMs();
-    const pps = getEffectivePxPerSec(totalMs);
+    const pps = state.trackLayout.pps || getEffectivePxPerSec(getTrackTotalDurationMs());
     const curSec = sourceVideo.currentTime || 0;
     const xPx = Math.max(0, curSec * pps);
     tlPlayhead.style.transform = `translateX(${xPx.toFixed(2)}px)`;
@@ -1642,8 +1922,8 @@
         return;
       }
       updateTimeUi();
-      updateOverlayVisual();
       updatePlayheadPosition(true);
+      updateOverlayVisual(false);
       state.playheadRaf = requestAnimationFrame(tick);
     };
     state.playheadRaf = requestAnimationFrame(tick);
@@ -1663,8 +1943,7 @@
     if (!dur || dur <= 0) return;
     const rect = tlContent.getBoundingClientRect();
     const xPx = Math.max(0, clientX - rect.left);
-    const totalMs = getTrackTotalDurationMs();
-    const pps = getEffectivePxPerSec(totalMs);
+    const pps = state.trackLayout.pps || getEffectivePxPerSec(getTrackTotalDurationMs());
     sourceVideo.currentTime = Math.max(0, Math.min(dur, xPx / pps));
     updateTimeUi();
     updateOverlayVisual();
@@ -1699,16 +1978,16 @@
 
   function zoomTimeline(factor, anchorClientX = null) {
     if (!tlScroll) return;
-    const totalMs = getTrackTotalDurationMs();
-    const prevPps = getEffectivePxPerSec(totalMs);
+    const totalMs = state.trackLayout.totalMs || getTrackTotalDurationMs();
+    const scrollW = tlScroll.clientWidth || 640;
+    const res = TC.computeNextZoomPxPerSec(state.pxPerSec, factor, totalMs, scrollW);
     const rect = tlScroll.getBoundingClientRect();
-    const offsetInView = anchorClientX != null ? anchorClientX - rect.left : tlScroll.clientWidth / 2;
-    const anchorSec = (tlScroll.scrollLeft + offsetInView) / prevPps;
+    const offsetInView = anchorClientX != null ? anchorClientX - rect.left : scrollW / 2;
+    const anchorSec = (tlScroll.scrollLeft + offsetInView) / res.prevPps;
 
-    const nextPps = Math.max(TL_MIN_PX_PER_SEC, Math.min(TL_MAX_PX_PER_SEC, prevPps * factor));
-    state.pxPerSec = nextPps;
+    state.pxPerSec = res.statePxPerSec;
     renderTrackView();
-    tlScroll.scrollLeft = Math.max(0, anchorSec * nextPps - offsetInView);
+    tlScroll.scrollLeft = res.statePxPerSec === 0 ? 0 : Math.max(0, anchorSec * res.effectivePps - offsetInView);
   }
 
   if (tlZoomInBtn) {
@@ -1742,11 +2021,30 @@
       },
       { passive: false }
     );
+    tlScroll.addEventListener(
+      "scroll",
+      () => {
+        if (state.tlView !== "track" || state.rulerScrollRaf !== null) return;
+        state.rulerScrollRaf = requestAnimationFrame(() => {
+          state.rulerScrollRaf = null;
+          const viewL = tlScroll.scrollLeft;
+          const viewR = viewL + tlScroll.clientWidth;
+          const { tickWinMinPx, tickWinMaxPx, totalMs, pps, contentW } = state.trackLayout;
+          const nearLeft = tickWinMinPx > 0 && viewL < tickWinMinPx + 240;
+          const nearRight = tickWinMaxPx < contentW && viewR > tickWinMaxPx - 240;
+          if (nearLeft || nearRight) {
+            renderRuler(totalMs, pps);
+          }
+        });
+      },
+      { passive: true }
+    );
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => {
-        if (state.tlView === "track") {
-          renderTrackView();
-        }
+        const w = tlScroll.clientWidth;
+        if (w <= 0 || w === state.lastTrackScrollWidth) return;
+        state.lastTrackScrollWidth = w;
+        scheduleTrackRender();
       }).observe(tlScroll);
     }
   }
@@ -1768,7 +2066,9 @@
       } catch (_err) {}
     }
     if (next === "track") {
-      renderTrackView();
+      if (state.trackDirty || !tlClips || tlClips.childElementCount === 0) {
+        renderTrackView();
+      }
       updatePlayheadPosition(false);
     } else {
       highlightActiveTimelineRow();
@@ -1781,6 +2081,38 @@
       if (!btn) return;
       setTimelineView(btn.dataset.view);
       btn.blur();
+    });
+  }
+
+  if (tlMoreBtn && tlMorePop) {
+    tlMoreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !tlMorePop.classList.contains("is-open");
+      closeSpeedMenu();
+      tlMorePop.classList.toggle("is-open", willOpen);
+      tlMoreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      tlMoreBtn.blur();
+    });
+    tlMorePop.addEventListener("click", (e) => {
+      if (e.target.closest("button")) {
+        closeTlMoreMenu();
+      }
+    });
+  }
+
+  if (leftPanelTabs) {
+    leftPanelTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-left-tab]");
+      if (!btn) return;
+      setLeftTab(btn.dataset.leftTab);
+      btn.blur();
+    });
+  }
+
+  if (inspectorToggleBtn) {
+    inspectorToggleBtn.addEventListener("click", () => {
+      setInspectorOpen(!state.inspectorOpen);
+      inspectorToggleBtn.blur();
     });
   }
 
@@ -1831,8 +2163,12 @@
 
   window.addEventListener("resize", () => {
     applyTimelineHeight(state.timelineHeight, false);
-    if (state.tlView === "track") {
-      renderTrackView();
+    if (tlScroll) {
+      const w = tlScroll.clientWidth;
+      if (w > 0 && w !== state.lastTrackScrollWidth) {
+        state.lastTrackScrollWidth = w;
+        scheduleTrackRender();
+      }
     }
   });
 
@@ -1885,16 +2221,36 @@
     return lines.join("\n") + "\n";
   }
 
-  // Global keyboard shortcuts for Spacebar timing & dialog/popover Esc (ignore hold-key repeats & file inputs, B4-01)
+  // Global keyboard shortcuts: Spacebar timing (tap mode) / Spacebar play-pause (file mode, A6) / modal trap (A2)
   window.addEventListener("keydown", (e) => {
     if (e.code === "Escape") {
       if (isExportDialogOpen()) {
         closeExportDialog();
       }
       closeSpeedMenu();
+      closeTlMoreMenu();
       return;
     }
-    if (isExportDialogOpen()) return;
+    if (isExportDialogOpen()) {
+      if (e.key === "Tab") {
+        const focusable = getModalFocusableElements();
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          } else if (!exportDialog.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+      return;
+    }
 
     const active = document.activeElement;
     const isTyping =
@@ -1904,7 +2260,18 @@
         (active.tagName === "INPUT" &&
           !["checkbox", "range", "button", "submit", "file"].includes((active.type || "").toLowerCase())));
     if (isTyping) return;
-    if (state.timelineMode !== "tap") return;
+
+    if (state.timelineMode !== "tap") {
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (active && active.tagName === "BUTTON") {
+          active.blur();
+        }
+        if (e.repeat) return;
+        togglePlayPause();
+      }
+      return;
+    }
 
     if (e.code === "Space") {
       e.preventDefault();
@@ -1945,8 +2312,8 @@
     uploadAssetPanel.classList.toggle("hidden", state.assetSource !== "upload");
     await rebuildPreviewAssetMap();
     updateMissingCheck();
-    renderTrackView();
-    updateOverlayVisual();
+    scheduleTrackRender();
+    updateOverlayVisual(true);
     updateRenderButtonLabel();
   });
 
@@ -1956,8 +2323,8 @@
     await rebuildPreviewAssetMap();
     renderPackChips();
     updateMissingCheck();
-    renderTrackView();
-    updateOverlayVisual();
+    scheduleTrackRender();
+    updateOverlayVisual(true);
     updateRenderButtonLabel();
   });
 
@@ -2019,8 +2386,8 @@
     }
     await rebuildPreviewAssetMap();
     updateMissingCheck();
-    renderTrackView();
-    updateOverlayVisual();
+    scheduleTrackRender();
+    updateOverlayVisual(true);
   });
 
   timelineModeTabs.addEventListener("click", (e) => {
@@ -2032,6 +2399,7 @@
     }
     tapPanel.classList.toggle("hidden", state.timelineMode !== "tap");
     filePanel.classList.toggle("hidden", state.timelineMode !== "file");
+    setLeftTab("source");
     updateTapHud();
   });
 
@@ -2065,17 +2433,19 @@
   addManualRowBtn.addEventListener("click", () => {
     const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
     state.timeline.push({ id: state.nextEntryId++, startMs: curMs, endMs: null, code: "", fromQueue: false });
+    markTimelineDirty();
     renderTimelineTable();
-    updateOverlayVisual();
+    updateOverlayVisual(true);
   });
 
   clearTimelineBtn.addEventListener("click", () => {
     state.timeline = [];
+    markTimelineDirty();
     state.queueCursor = 0;
     updateTapHud();
     renderTimelineTable();
     updateMissingCheck();
-    updateOverlayVisual();
+    updateOverlayVisual(true);
   });
 
   exportLrcBtn.addEventListener("click", () => {
@@ -2121,11 +2491,13 @@
         code: ev.code,
         fromQueue: false,
       }));
+      markTimelineDirty();
       state.queueCursor = 0;
+      setLeftTab("source");
       updateTapHud();
       renderTimelineTable();
       updateMissingCheck();
-      updateOverlayVisual();
+      updateOverlayVisual(true);
       if (data.warnings && data.warnings.length > 0) {
         showWarnings([], data.warnings);
       } else {
@@ -2421,11 +2793,15 @@
     }
   });
 
-  // === Restore Persisted Timeline View & Dock Height ===
+  // === Restore Persisted Workbench Preferences ===
   let savedTlView = "track";
   let savedTlHeight = 200;
+  let savedLeftTab = "assets";
+  let savedInspectorOpen = false;
   try {
     savedTlView = localStorage.getItem("musec_tl_view") || "track";
+    savedLeftTab = localStorage.getItem("musec_left_tab") || "assets";
+    savedInspectorOpen = localStorage.getItem("musec_inspector_open") === "1";
     const hVal = parseInt(localStorage.getItem("musec_tl_height") || "", 10);
     if (Number.isFinite(hVal) && hVal >= TL_MIN_HEIGHT && hVal <= TL_MAX_HEIGHT) {
       savedTlHeight = hVal;
@@ -2433,11 +2809,14 @@
   } catch (_err) {}
 
   // === Boot ===
+  setLeftTab(savedLeftTab, false);
+  setInspectorOpen(savedInspectorOpen, false);
   applyTimelineHeight(savedTlHeight, false);
   setTimelineView(savedTlView, false);
   syncScaleInputs();
   parseQueueText();
   renderTimelineTable();
+  updateOutputSummary();
   refreshHealth();
   loadPacks();
 })();

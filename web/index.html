@@ -40,9 +40,19 @@
       <button id="renderBtn" type="button" class="btn btn-primary btn-cta">开始合成视频</button>
     </header>
 
-    <!-- ===== 左：素材库 + 时间轴来源 ===== -->
+    <!-- ===== 左：素材库 / 时间轴来源 双 Tab ===== -->
     <aside class="panel panel-left">
-      <section class="pane pane-assets">
+      <div id="leftPanelTabs" class="left-tabs" role="tablist" aria-label="左栏功能切换">
+        <button type="button" class="left-tab active" role="tab" aria-selected="true" aria-controls="leftAssetsPane" data-left-tab="assets">
+          <span>素材库</span>
+          <span id="assetsMissingDot" class="tab-dot hidden" title="当前时间轴有缺少图片的编码"></span>
+        </button>
+        <button type="button" class="left-tab" role="tab" aria-selected="false" aria-controls="leftSourcePane" data-left-tab="source">
+          <span>时间轴来源</span>
+        </button>
+      </div>
+
+      <section id="leftAssetsPane" class="pane pane-assets" role="tabpanel">
         <div class="pane-head">
           <h2>素材库</h2>
           <div class="seg-tabs" id="assetSourceTabs">
@@ -104,7 +114,7 @@
         <div id="missingCheckBar" class="check-bar hidden"></div>
       </section>
 
-      <section class="pane pane-source">
+      <section id="leftSourcePane" class="pane pane-source hidden" role="tabpanel">
         <div class="pane-head">
           <h2>时间轴来源</h2>
           <div class="seg-tabs" id="timelineModeTabs">
@@ -174,29 +184,53 @@
       </div>
 
       <div class="transport-bar">
-        <button id="playPauseBtn" type="button" class="btn btn-sm btn-play" disabled>播放</button>
-        <button id="seekBackBtn" type="button" class="btn btn-quiet btn-sm" disabled title="后退 2 秒">-2s</button>
-        <button id="seekFwdBtn" type="button" class="btn btn-quiet btn-sm" disabled title="前进 2 秒">+2s</button>
+        <button id="playPauseBtn" type="button" class="btn btn-sm btn-play" disabled aria-label="播放" title="播放 / 暂停">
+          <svg class="icon-play" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.5v13l10.5-6.5z"></path>
+          </svg>
+          <svg class="icon-pause hidden" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <rect x="6.5" y="5" width="4" height="14" rx="1"></rect>
+            <rect x="13.5" y="5" width="4" height="14" rx="1"></rect>
+          </svg>
+        </button>
+        <button id="seekBackBtn" type="button" class="btn btn-quiet btn-icon" disabled title="后退 2 秒" aria-label="后退 2 秒">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11 17l-5-5 5-5"></path>
+            <path d="M18 17l-5-5 5-5"></path>
+          </svg>
+        </button>
+        <button id="seekFwdBtn" type="button" class="btn btn-quiet btn-icon" disabled title="前进 2 秒" aria-label="前进 2 秒">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13 17l5-5-5-5"></path>
+            <path d="M6 17l5-5-5-5"></path>
+          </svg>
+        </button>
         <input id="seekSlider" type="range" min="0" max="1000" value="0" step="1" disabled aria-label="播放进度" />
         <span id="timeDisplay" class="time-display">00:00.00 / 00:00.00</span>
         <div class="speed-menu">
-          <button id="speedMenuBtn" type="button" class="btn btn-quiet btn-sm" title="播放倍速">
+          <button id="speedMenuBtn" type="button" class="btn btn-quiet btn-sm" title="播放倍速" aria-haspopup="menu" aria-expanded="false" aria-controls="speedGroup">
             <span id="speedMenuLabel">1.0x</span><span class="caret" aria-hidden="true">▾</span>
           </button>
           <div id="speedGroup" class="speed-pop hidden" role="menu">
-            <button type="button" class="chip" data-rate="0.5">0.5x</button>
-            <button type="button" class="chip" data-rate="0.75">0.75x</button>
-            <button type="button" class="chip active" data-rate="1">1.0x</button>
-            <button type="button" class="chip" data-rate="1.25">1.25x</button>
-            <button type="button" class="chip" data-rate="1.5">1.5x</button>
-            <button type="button" class="chip" data-rate="2">2.0x</button>
+            <button type="button" class="chip" role="menuitemradio" aria-checked="false" data-rate="0.5">0.5x</button>
+            <button type="button" class="chip" role="menuitemradio" aria-checked="false" data-rate="0.75">0.75x</button>
+            <button type="button" class="chip active" role="menuitemradio" aria-checked="true" data-rate="1">1.0x</button>
+            <button type="button" class="chip" role="menuitemradio" aria-checked="false" data-rate="1.25">1.25x</button>
+            <button type="button" class="chip" role="menuitemradio" aria-checked="false" data-rate="1.5">1.5x</button>
+            <button type="button" class="chip" role="menuitemradio" aria-checked="false" data-rate="2">2.0x</button>
           </div>
         </div>
       </div>
     </main>
 
-    <!-- ===== 右：属性 + 输出 ===== -->
-    <aside class="panel panel-right">
+    <!-- ===== 右：属性 + 输出（<1100px 折叠为监视器下方摘要条） ===== -->
+    <aside id="inspectorPanel" class="panel panel-right">
+      <button id="inspectorToggleBtn" type="button" class="inspector-toggle" aria-expanded="false" aria-controls="inspectorDrawerBody">
+        <span class="inspector-toggle-title">属性与输出</span>
+        <span id="inspectorSummaryText" class="inspector-summary">X:40 · Y:40 · 1.00×</span>
+        <span class="caret" aria-hidden="true">▴</span>
+      </button>
+      <div id="inspectorDrawerBody" class="inspector-drawer-body">
       <section class="pane">
         <div class="pane-head">
           <h2>贴图位置与缩放</h2>
@@ -250,8 +284,15 @@
         </div>
         <div id="errorBox" class="alert alert-error hidden"></div>
         <div id="warningBox" class="alert alert-warn hidden"></div>
+        <dl id="outputSummaryBox" class="output-summary">
+          <div class="summary-row"><dt>源视频</dt><dd id="sumVideo">未加载</dd></div>
+          <div class="summary-row"><dt>时间点</dt><dd id="sumTimeline">0 条</dd></div>
+          <div class="summary-row"><dt>当前素材</dt><dd id="sumAssets">加载中…</dd></div>
+          <div class="summary-row"><dt>缺图检查</dt><dd id="sumMissing">待添加时间点</dd></div>
+        </dl>
         <p id="videoCacheHint" class="hint cache-hint">尚未选择源视频</p>
       </section>
+      </div>
     </aside>
 
     <!-- ===== 底：时间轴 ===== -->
@@ -259,26 +300,34 @@
       <div id="tlResizer" class="tl-resizer" title="拖动调整时间轴高度"></div>
 
       <div class="tl-toolbar">
-        <div id="tapToolbarGroup" class="tl-group">
-          <button id="stampNextBtn" type="button" class="btn btn-primary btn-sm">打下一拍 <kbd>Space</kbd></button>
-          <button id="stampClearBtn" type="button" class="btn btn-sm" title="插入清屏留白，不消耗清单中的下一个编码">清屏 <kbd>C</kbd></button>
-          <button id="undoStampBtn" type="button" class="btn btn-sm" title="撤回最后一条打轴记录">撤回 <kbd>⌫</kbd></button>
-        </div>
+        <div id="tapControlsWrap" class="tl-tap-wrap">
+          <div id="tapToolbarGroup" class="tl-group">
+            <button id="stampNextBtn" type="button" class="btn btn-primary btn-sm">打下一拍 <kbd>Space</kbd></button>
+            <button id="stampClearBtn" type="button" class="btn btn-sm" title="插入清屏留白，不消耗清单中的下一个编码">清屏 <kbd>C</kbd></button>
+            <button id="undoStampBtn" type="button" class="btn btn-sm btn-undo" title="撤回最后一条打轴记录" aria-label="撤回最后一条打轴记录">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 14L4 9l5-5"></path>
+                <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+              </svg>
+              <kbd>⌫</kbd>
+            </button>
+          </div>
 
-        <div class="beat-strip" title="上一拍 › 当前待打 › 下一拍">
-          <span id="prevCodeDisplay" class="beat beat-side">—</span>
-          <span class="beat-arrow" aria-hidden="true">›</span>
-          <span id="currCodeDisplay" class="beat beat-current">—</span>
-          <span class="beat-arrow" aria-hidden="true">›</span>
-          <span id="nextCodeDisplay" class="beat beat-side">—</span>
-        </div>
+          <div class="beat-strip" title="上一拍 › 当前待打 › 下一拍">
+            <span id="prevCodeDisplay" class="beat beat-side">—</span>
+            <span class="beat-arrow" aria-hidden="true">›</span>
+            <span id="currCodeDisplay" class="beat beat-current">—</span>
+            <span class="beat-arrow" aria-hidden="true">›</span>
+            <span id="nextCodeDisplay" class="beat beat-side">—</span>
+          </div>
 
-        <span id="queueProgressText" class="hint">清单进度：0 / 0</span>
-        <label class="checkbox-label">
-          <input id="rewindOnUndo" type="checkbox" checked />
-          撤回回退 1s
-        </label>
-        <button id="resetQueuePtrBtn" type="button" class="link-btn">重置进度</button>
+          <span id="queueProgressText" class="hint tl-queue-progress">清单进度：0 / 0</span>
+          <label class="checkbox-label tl-rewind-label">
+            <input id="rewindOnUndo" type="checkbox" checked />
+            撤回回退 1s
+          </label>
+          <button id="resetQueuePtrBtn" type="button" class="link-btn tl-reset-ptr">重置进度</button>
+        </div>
 
         <div class="tl-spacer"></div>
 
@@ -291,10 +340,17 @@
           <button type="button" class="seg-btn active" data-view="track">轨道</button>
           <button type="button" class="seg-btn" data-view="list">列表 <span id="timelineCount" class="count-badge">0</span></button>
         </div>
-        <button id="addManualRowBtn" type="button" class="btn btn-quiet btn-xs">+ 加一行</button>
-        <button id="exportLrcBtn" type="button" class="btn btn-quiet btn-xs">导出 .lrc</button>
-        <button id="exportSrtBtn" type="button" class="btn btn-quiet btn-xs">导出 .srt</button>
-        <button id="clearTimelineBtn" type="button" class="btn btn-quiet btn-xs btn-danger-text">清空</button>
+        <div id="tlMoreMenu" class="more-menu">
+          <button id="tlMoreBtn" type="button" class="btn btn-quiet btn-xs" aria-haspopup="menu" aria-expanded="false" aria-controls="tlMorePop" title="更多时间轴操作">
+            <span>更多</span><span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="tlMorePop" class="more-pop" role="menu" aria-label="更多时间轴操作">
+            <button id="addManualRowBtn" type="button" class="btn btn-quiet btn-xs">+ 加一行</button>
+            <button id="exportLrcBtn" type="button" class="btn btn-quiet btn-xs">导出 .lrc</button>
+            <button id="exportSrtBtn" type="button" class="btn btn-quiet btn-xs">导出 .srt</button>
+            <button id="clearTimelineBtn" type="button" class="btn btn-quiet btn-xs btn-danger-text">清空</button>
+          </div>
+        </div>
       </div>
 
       <div class="tl-body">
@@ -354,6 +410,7 @@
     </div>
   </div>
 
+  <script src="/static/timeline-core.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

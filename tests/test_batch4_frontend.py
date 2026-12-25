@@ -47,16 +47,21 @@ def test_b4_frontend_assets_served_and_contracts_present(tmp_path: Path) -> None
     assert 'active.tagName === "BUTTON"' in js
     assert "结束时间必须大于开始时间" in js
 
-    # If node is available on the host, run strict JS syntax check
+    # If node is available on the host, run strict JS syntax check and timeline_core unit tests
     node = shutil.which("node")
     if node:
-        res = subprocess.run([node, "--check", str(web_dir / "app.js")], capture_output=True, text=True)
-        assert res.returncode == 0, f"JS syntax error: {res.stderr}"
+        for script_name in ("timeline-core.js", "app.js"):
+            res = subprocess.run([node, "--check", str(web_dir / script_name)], capture_output=True, text=True)
+            assert res.returncode == 0, f"JS syntax error in {script_name}: {res.stderr}"
+        js_test = web_dir.parent / "tests" / "js" / "timeline_core.test.js"
+        res_test = subprocess.run([node, "--test", str(js_test)], capture_output=True, text=True)
+        assert res_test.returncode == 0, f"JS unit tests failed:\n{res_test.stdout}\n{res_test.stderr}"
 
     # Static assets served over HTTP cleanly
     jm = JobManager(work_root=tmp_path / "w")
     client = TestClient(create_app(job_manager=jm, pack_manager=PackManager(tmp_path / "p")))
     assert client.get("/").status_code == 200
+    assert client.get("/static/timeline-core.js").status_code == 200
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
     jm.shutdown()
