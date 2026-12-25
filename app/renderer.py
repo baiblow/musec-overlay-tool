@@ -25,7 +25,15 @@ import sys
 import threading
 
 from app.assets import normalize_asset_code
-from app.models import CachedAsset, LayoutConfig, PreparedAssetCache, RenderResult, TimelineEvent, VideoInfo
+from app.models import (
+    CachedAsset,
+    LayoutConfig,
+    PreparedAssetCache,
+    RenderResult,
+    TimelineEvent,
+    VideoEditPlan,
+    VideoInfo,
+)
 from app.runtime import resolve_ffmpeg, resolve_ffprobe
 
 ProgressCallback = Callable[[int, str], None]
@@ -347,6 +355,536 @@ def _drain_stderr(stream, buffer: deque[str]) -> None:
             pass
 
 
+def build_audio_clips_filter_parts(
+    input_label: str,
+    video_info: VideoInfo,
+    edit_plan: VideoEditPlan,
+    *,
+    apply_output_fx: bool = False,
+    output_label: str = "aout",
+) -> list[str]:
+    """Build FFmpeg filter parts slicing source audio according to edit_plan.clips (with apad safety).
+
+    Shared by both render_overlay_video (apply_output_fx=True) and pitch_detector (apply_output_fx=False)
+    so auto-detected note timestamps align 1:1 with edited output_ms.
+    """
+    plan = edit_plan.clamp_to_duration(video_info.duration_ms)
+    clips = plan.clips
+    offset_sec = float(video_info.video_start_offset_sec or 0.0)
+    src_dur_sec = max(0.05, video_info.duration_ms / 1000.0)
+    offset_ms = int(round(offset_sec * 1000))
+
+    parts: list[str] = []
+    if offset_sec > 0.005 and (
+        video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50
+    ):
+        parts.append(
+            f"{input_label}atrim=start={offset_sec:.6f},asetpts=PTS-STARTPTS,"
+            f"apad=whole_dur={src_dur_sec:.6f}[a_src]"
+        )
+    else:
+        parts.append(
+            f"{input_label}aresample=async=1:first_pts=0,"
+            f"apad=whole_dur={src_dur_sec:.6f}[a_src]"
+        )
+
+    k = len(clips)
+    if k == 1:
+        c = clips[0]
+        s0, s1 = c.source_start_ms / 1000.0, c.source_end_ms / 1000.0
+        parts.append(f"[a_src]atrim=start={s0:.6f}:end={s1:.6f},asetpts=PTS-STARTPTS[a_cat]")
+    else:
+        split_outs = "".join(f"[as{i}]" for i in range(k))
+        parts.append(f"[a_src]asplit={k}{split_outs}")
+        cat_ins: list[str] = []
+        for i, c in enumerate(clips):
+            s0, s1 = c.source_start_ms / 1000.0, c.source_end_ms / 1000.0
+            dur_s = max(0.001, s1 - s0)
+            seg_f = [f"atrim=start={s0:.6f}:end={s1:.6f}", "asetpts=PTS-STARTPTS"]
+            if apply_output_fx and plan.seam_declick_ms > 0:
+                declick_s = min(plan.seam_declick_ms / 1000.0, dur_s * 0.25)
+                if declick_s >= 0.001:
+                    if i > 0 and clips[i - 1].source_end_ms < c.source_start_ms:
+                        seg_f.append(f"afade=t=in:st=0:d={declick_s:.6f}")
+                    if i + 1 < k and c.source_end_ms < clips[i + 1].source_start_ms:
+                        seg_f.append(f"afade=t=out:st={max(0.0, dur_s - declick_s):.6f}:d={declick_s:.6f}")
+            parts.append(f"[as{i}]{','.join(seg_f)}[ac{i}]")
+            cat_ins.append(f"[ac{i}]")
+        parts.append(f"{''.join(cat_ins)}concat=n={k}:v=0:a=1[a_cat]")
+
+    fx: list[str] = []
+    if apply_output_fx:
+        out_dur_ms = plan.output_duration_ms
+        out_dur_s = out_dur_ms / 1000.0
+        if abs(plan.audio_volume - 1.0) > 1e-4:
+            fx.append(f"volume={plan.audio_volume:.4f}")
+        fi_ms = min(plan.fade_in_ms, out_dur_ms // 2)
+        fo_ms = min(plan.fade_out_ms, max(0, out_dur_ms - fi_ms))
+        if fi_ms > 0:
+            fx.append(f"afade=t=in:st=0:d={fi_ms / 1000.0:.6f}")
+        if fo_ms > 0:
+            fx.append(f"afade=t=out:st={max(0.0, out_dur_s - fo_ms / 1000.0):.6f}:d={fo_ms / 1000.0:.6f}")
+
+    if fx:
+        parts.append(f"[a_cat]{','.join(fx)}[{output_label}]")
+    else:
+        parts.append(f"[a_cat]anull[{output_label}]")
+    return parts
+
+
+def extract_audio_waveform(
+    video_path: Path,
+    video_info: VideoInfo,
+    *,
+    bins: int = 1000,
+) -> dict[str, object]:
+    """Extract normalized mono audio peak envelope [0.0..1.0] for lightweight timeline visualization."""
+    import numpy as np
+
+    safe_bins = max(32, min(4000, int(bins)))
+    if not video_info.has_audio or video_info.duration_ms <= 0:
+        return {
+            "has_audio": False,
+            "bins": 0,
+            "peaks": [],
+            "duration_ms": int(video_info.duration_ms),
+        }
+
+    ffmpeg = resolve_ffmpeg()
+    if not ffmpeg.available or ffmpeg.path is None:
+        raise RuntimeError("未找到 ffmpeg 可执行文件，无法提取音轨波形。")
+
+    sr = 4000
+    offset_sec = float(video_info.video_start_offset_sec or 0.0)
+    dur_sec = max(0.05, video_info.duration_ms / 1000.0)
+    offset_ms = int(round(offset_sec * 1000))
+    if offset_sec > 0.005 and (
+        video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50
+    ):
+        af = f"atrim=start={offset_sec:.6f}:end={offset_sec + dur_sec:.6f},asetpts=PTS-STARTPTS"
+    else:
+        af = f"aresample=async=1:first_pts=0,atrim=end={dur_sec:.6f}"
+
+    cmd = [
+        str(ffmpeg.path),
+        "-hide_banner",
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sr),
+        "-af",
+        af,
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **_hidden_subprocess_kwargs(),
+    )
+    register_active_ffmpeg_process(proc)
+    stderr_lines: deque[str] = deque(maxlen=20)
+    stderr_thread = threading.Thread(
+        target=_drain_stderr,
+        args=(proc.stderr, stderr_lines),
+        daemon=True,
+        name="musec-waveform-stderr",
+    )
+    stderr_thread.start()
+
+    expected_samples = max(safe_bins, int(round(dur_sec * sr)))
+    peaks_arr = np.zeros(safe_bins, dtype=np.float32)
+    sample_cursor = 0
+    rem_bytes = b""
+    try:
+        assert proc.stdout is not None
+        while True:
+            raw = proc.stdout.read(65536)
+            if not raw:
+                break
+            if rem_bytes:
+                raw = rem_bytes + raw
+                rem_bytes = b""
+            rem = len(raw) % 4
+            if rem:
+                rem_bytes = raw[-rem:]
+                raw = raw[:-rem]
+            if not raw:
+                continue
+            arr = np.abs(np.frombuffer(raw, dtype="<f4"))
+            n = arr.size
+            if n == 0:
+                continue
+            idx = np.minimum(
+                safe_bins - 1,
+                ((np.arange(sample_cursor, sample_cursor + n, dtype=np.int64) * safe_bins) // expected_samples),
+            )
+            np.maximum.at(peaks_arr, idx, arr)
+            sample_cursor += n
+        return_code = proc.wait()
+        stderr_thread.join(timeout=3.0)
+    finally:
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except OSError:
+            pass
+        unregister_active_ffmpeg_process(proc)
+
+    if return_code != 0 and sample_cursor == 0:
+        tail = "\n".join(list(stderr_lines)[-6:])
+        raise RuntimeError(f"提取音轨波形失败（退出码 {return_code}）：{tail or '无详细日志'}")
+
+    max_val = float(np.max(peaks_arr)) if peaks_arr.size > 0 else 0.0
+    if max_val > 1e-6:
+        peaks_norm = np.clip(peaks_arr / max_val, 0.0, 1.0)
+    else:
+        peaks_norm = np.zeros(safe_bins, dtype=np.float32)
+
+    return {
+        "has_audio": True,
+        "bins": safe_bins,
+        "peaks": [round(float(v), 3) for v in peaks_norm],
+        "duration_ms": int(video_info.duration_ms),
+    }
+
+
+def _render_with_edit_plan(
+    *,
+    ffmpeg_path: Path,
+    video_path: Path,
+    events: list[TimelineEvent],
+    asset_cache: PreparedAssetCache,
+    layout: LayoutConfig,
+    output_path: Path,
+    video_info: VideoInfo,
+    edit_plan: VideoEditPlan,
+    on_progress: ProgressCallback | None,
+) -> RenderResult:
+    """Single-encode pipeline for non-destructive clip trimming/splitting + optional single overlay."""
+    plan = edit_plan.clamp_to_duration(video_info.duration_ms)
+    plan.validate(video_info.duration_ms)
+
+    fps = video_info.fps
+    fps_str = f"{fps.numerator}/{fps.denominator}"
+    out_dur_ms = plan.output_duration_ms
+    out_dur_s = out_dur_ms / 1000.0
+    out_total_frames = max(1, int(round(float(fps) * out_dur_s)))
+    warnings = list(asset_cache.warnings)
+
+    if video_info.is_vfr:
+        warnings.append(
+            f"检测到源视频为可变帧率（VFR），已自动按平均帧率（约 {float(fps):.2f} fps）规范化后执行多段剪辑对齐。"
+        )
+    has_pts_offset = video_info.video_start_offset_sec > 0.005
+    if has_pts_offset:
+        warnings.append(
+            f"检测到源视频画面起点存在约 {video_info.video_start_offset_sec:.2f} 秒偏移，已先归零再精准切片。"
+        )
+
+    clips = plan.clips
+    k = len(clips)
+    include_audio = video_info.has_audio and not plan.audio_muted
+    video_in_label = (
+        f"[0:{video_info.video_stream_index}]" if video_info.video_stream_index is not None else "[0:v:0]"
+    )
+
+    filter_parts: list[str] = []
+
+    # 1. Normalize source video stream before slicing (PTS offset + CFR for multi-clip/VFR + even dims)
+    v_pre: list[str] = []
+    if has_pts_offset:
+        v_pre.append("setpts=PTS-STARTPTS")
+    if k > 1 or video_info.is_vfr:
+        v_pre.append(f"fps={fps_str}")
+    if video_info.width % 2 != 0 or video_info.height % 2 != 0:
+        v_pre.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    if v_pre:
+        filter_parts.append(f"{video_in_label}{','.join(v_pre)}[v_src]")
+        v_src_label = "[v_src]"
+    else:
+        v_src_label = video_in_label
+
+    # 2. Slice video (and interleaved audio concat when k > 1 and audio enabled for tight A/V seam sync)
+    if k == 1:
+        c = clips[0]
+        s0, s1 = c.source_start_ms / 1000.0, c.source_end_ms / 1000.0
+        filter_parts.append(f"{v_src_label}trim=start={s0:.6f}:end={s1:.6f},setpts=PTS-STARTPTS[v_cat]")
+        if include_audio:
+            filter_parts.extend(
+                build_audio_clips_filter_parts(
+                    "[0:a:0]",
+                    video_info,
+                    plan,
+                    apply_output_fx=True,
+                    output_label="aout",
+                )
+            )
+    else:
+        v_splits = "".join(f"[vs{i}]" for i in range(k))
+        filter_parts.append(f"{v_src_label}split={k}{v_splits}")
+        for i, c in enumerate(clips):
+            s0, s1 = c.source_start_ms / 1000.0, c.source_end_ms / 1000.0
+            filter_parts.append(
+                f"[vs{i}]trim=start={s0:.6f}:end={s1:.6f},setpts=PTS-STARTPTS[vc{i}]"
+            )
+
+        if include_audio:
+            offset_sec = float(video_info.video_start_offset_sec or 0.0)
+            src_dur_sec = max(0.05, video_info.duration_ms / 1000.0)
+            offset_ms = int(round(offset_sec * 1000))
+            if offset_sec > 0.005 and (
+                video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50
+            ):
+                filter_parts.append(
+                    f"[0:a:0]atrim=start={offset_sec:.6f},asetpts=PTS-STARTPTS,"
+                    f"apad=whole_dur={src_dur_sec:.6f}[a_src]"
+                )
+            else:
+                filter_parts.append(
+                    f"[0:a:0]aresample=async=1:first_pts=0,"
+                    f"apad=whole_dur={src_dur_sec:.6f}[a_src]"
+                )
+            a_splits = "".join(f"[as{i}]" for i in range(k))
+            filter_parts.append(f"[a_src]asplit={k}{a_splits}")
+            interleaved: list[str] = []
+            for i, c in enumerate(clips):
+                s0, s1 = c.source_start_ms / 1000.0, c.source_end_ms / 1000.0
+                dur_s = max(0.001, s1 - s0)
+                seg_f = [f"atrim=start={s0:.6f}:end={s1:.6f}", "asetpts=PTS-STARTPTS"]
+                if plan.seam_declick_ms > 0:
+                    declick_s = min(plan.seam_declick_ms / 1000.0, dur_s * 0.25)
+                    if declick_s >= 0.001:
+                        if i > 0 and clips[i - 1].source_end_ms < c.source_start_ms:
+                            seg_f.append(f"afade=t=in:st=0:d={declick_s:.6f}")
+                        if i + 1 < k and c.source_end_ms < clips[i + 1].source_start_ms:
+                            seg_f.append(
+                                f"afade=t=out:st={max(0.0, dur_s - declick_s):.6f}:d={declick_s:.6f}"
+                            )
+                filter_parts.append(f"[as{i}]{','.join(seg_f)}[ac{i}]")
+                interleaved.append(f"[vc{i}][ac{i}]")
+            filter_parts.append(f"{''.join(interleaved)}concat=n={k}:v=1:a=1[v_cat][a_cat]")
+
+            a_fx: list[str] = []
+            if abs(plan.audio_volume - 1.0) > 1e-4:
+                a_fx.append(f"volume={plan.audio_volume:.4f}")
+            fi_ms = min(plan.fade_in_ms, out_dur_ms // 2)
+            fo_ms = min(plan.fade_out_ms, max(0, out_dur_ms - fi_ms))
+            if fi_ms > 0:
+                a_fx.append(f"afade=t=in:st=0:d={fi_ms / 1000.0:.6f}")
+            if fo_ms > 0:
+                a_fx.append(f"afade=t=out:st={max(0.0, out_dur_s - fo_ms / 1000.0):.6f}:d={fo_ms / 1000.0:.6f}")
+            if a_fx:
+                filter_parts.append(f"[a_cat]{','.join(a_fx)}[aout]")
+            else:
+                filter_parts.append("[a_cat]anull[aout]")
+        else:
+            v_ins = "".join(f"[vc{i}]" for i in range(k))
+            filter_parts.append(f"{v_ins}concat=n={k}:v=1:a=0[v_cat]")
+
+    # 3. Video fade-in / fade-out (clamped safely to output duration)
+    fi_ms = min(plan.fade_in_ms, out_dur_ms // 2)
+    fo_ms = min(plan.fade_out_ms, max(0, out_dur_ms - fi_ms))
+    v_fx: list[str] = []
+    if fi_ms > 0:
+        v_fx.append(f"fade=t=in:st=0:d={fi_ms / 1000.0:.6f}")
+    if fo_ms > 0:
+        v_fx.append(f"fade=t=out:st={max(0.0, out_dur_s - fo_ms / 1000.0):.6f}:d={fo_ms / 1000.0:.6f}")
+    if v_fx:
+        filter_parts.append(f"[v_cat]{','.join(v_fx)}[base]")
+    else:
+        filter_parts.append("[v_cat]null[base]")
+
+    # 4. Normalize sticker events against out_dur_ms; skip RGBA pipe entirely for pure-edit exports
+    normalized_events = [
+        TimelineEvent(
+            index=ev.index,
+            start_ms=ev.start_ms,
+            end_ms=out_dur_ms if ev.end_ms is None else min(out_dur_ms, ev.end_ms),
+            code=ev.code,
+        )
+        for ev in events
+        if ev.code
+        and ev.start_ms < out_dur_ms
+        and ((ev.end_ms is None) or (ev.end_ms > ev.start_ms))
+    ]
+    sorted_events = sorted(normalized_events, key=lambda e: (e.start_ms, e.end_ms or 0))
+    use_overlay_pipe = len(sorted_events) > 0 and len(asset_cache.assets) > 0
+
+    canvas_w = asset_cache.canvas_width
+    canvas_h = asset_cache.canvas_height
+    if use_overlay_pipe:
+        filter_parts.append(
+            f"[base][1:v]overlay=x={layout.x}:y={layout.y}:eof_action=repeat,format=yuv420p[vout]"
+        )
+    else:
+        filter_parts.append("[base]format=yuv420p[vout]")
+
+    filter_complex = ";".join(filter_parts)
+
+    cmd: list[str] = [
+        str(ffmpeg_path),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-i",
+        str(video_path),
+    ]
+    if use_overlay_pipe:
+        cmd.extend(
+            [
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-s",
+                f"{canvas_w}x{canvas_h}",
+                "-r",
+                fps_str,
+                "-i",
+                "pipe:0",
+            ]
+        )
+    cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]"])
+    if include_audio:
+        cmd.extend(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"])
+    else:
+        cmd.append("-an")
+    cmd.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+    )
+
+    stderr_lines: deque[str] = deque(maxlen=80)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if use_overlay_pipe else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        **_hidden_subprocess_kwargs(),
+    )
+    register_active_ffmpeg_process(proc)
+    assert proc.stderr is not None
+    stderr_thread = threading.Thread(
+        target=_drain_stderr,
+        args=(proc.stderr, stderr_lines),
+        daemon=True,
+    )
+    stderr_thread.start()
+
+    broken_pipe = False
+    try:
+        if use_overlay_pipe:
+            assert proc.stdin is not None
+            cumulative_map = _build_cumulative_durations(asset_cache)
+            empty_frame = asset_cache.empty_frame
+            seg_idx = 0
+            num_events = len(sorted_events)
+            last_reported = -1
+            last_frame_is_empty = True
+            last_active_end_ms: int | None = None
+            try:
+                for frame_idx in range(out_total_frames):
+                    t_ms = int((Fraction(frame_idx, 1) * 1000) / fps)
+                    while seg_idx < num_events and sorted_events[seg_idx].end_ms <= t_ms:
+                        seg_idx += 1
+                    frame_bytes = empty_frame
+                    active_end_ms: int | None = None
+                    if seg_idx < num_events:
+                        seg = sorted_events[seg_idx]
+                        if seg.start_ms <= t_ms < seg.end_ms:
+                            norm_code = normalize_asset_code(seg.code)
+                            cached = asset_cache.assets.get(norm_code)
+                            if cached is not None:
+                                elapsed_ms = t_ms - seg.start_ms
+                                frame_bytes = select_asset_frame(
+                                    cached,
+                                    elapsed_ms=elapsed_ms,
+                                    cumulative_durations=cumulative_map.get(norm_code),
+                                )
+                                active_end_ms = seg.end_ms
+                    last_frame_is_empty = frame_bytes is empty_frame
+                    last_active_end_ms = active_end_ms
+                    try:
+                        proc.stdin.write(frame_bytes)
+                    except BrokenPipeError:
+                        broken_pipe = True
+                        break
+                    if on_progress is not None:
+                        pct = int(((frame_idx + 1) * 100) / out_total_frames)
+                        if pct >= last_reported + 2 or frame_idx + 1 == out_total_frames:
+                            last_reported = pct
+                            on_progress(pct, f"正在剪辑并合成视频帧（{frame_idx + 1}/{out_total_frames}）")
+
+                if (
+                    not broken_pipe
+                    and not last_frame_is_empty
+                    and last_active_end_ms is not None
+                    and last_active_end_ms < out_dur_ms
+                ):
+                    try:
+                        proc.stdin.write(empty_frame)
+                    except BrokenPipeError:
+                        broken_pipe = True
+            finally:
+                try:
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        elif on_progress is not None:
+            on_progress(50, "正在导出剪辑后的成片 MP4…")
+
+        return_code = proc.wait()
+        stderr_thread.join(timeout=5.0)
+    finally:
+        unregister_active_ffmpeg_process(proc)
+
+    if return_code != 0:
+        tail = "\n".join(list(stderr_lines)[-15:])
+        raise RuntimeError(f"FFmpeg 剪辑合成失败（退出码 {return_code}）：\n{tail or '无详细日志'}")
+    if broken_pipe and not output_path.is_file():
+        raise RuntimeError("视频管道意外中断，未能生成输出文件。")
+
+    if on_progress is not None:
+        on_progress(100, "剪辑导出完成")
+
+    return RenderResult(
+        output_path=output_path,
+        duration_ms=out_dur_ms,
+        total_frames=out_total_frames,
+        canvas_size=(canvas_w, canvas_h),
+        missing_codes=list(asset_cache.missing_codes),
+        warnings=warnings,
+    )
+
+
 def render_overlay_video(
     video_path: Path,
     events: list[TimelineEvent],
@@ -355,9 +893,10 @@ def render_overlay_video(
     output_path: Path,
     *,
     video_info: VideoInfo | None = None,
+    edit_plan: VideoEditPlan | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> RenderResult:
-    """Render timeline-driven overlays onto video_path using a single RGBA pipe + 1 overlay."""
+    """Render timeline-driven overlays (and optional non-destructive video edits) onto MP4."""
     layout.validate()
 
     ffmpeg = resolve_ffmpeg()
@@ -366,6 +905,19 @@ def render_overlay_video(
 
     video_info = video_info or probe_video(video_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if edit_plan is not None and edit_plan.has_effective_edits(video_info.duration_ms):
+        return _render_with_edit_plan(
+            ffmpeg_path=ffmpeg.path,
+            video_path=video_path,
+            events=events,
+            asset_cache=asset_cache,
+            layout=layout,
+            output_path=output_path,
+            video_info=video_info,
+            edit_plan=edit_plan,
+            on_progress=on_progress,
+        )
 
     fps = video_info.fps
     fps_str = f"{fps.numerator}/{fps.denominator}"

@@ -31,6 +31,7 @@ from app.models import (
     LayoutConfig,
     PitchDetectConfig,
     PitchTaskRecord,
+    VideoEditPlan,
     VideoInfo,
     VideoSession,
 )
@@ -39,7 +40,12 @@ from app.pitch_detector import (
     PitchDetectError,
     detect_monophonic_pitch,
 )
-from app.renderer import probe_video, render_overlay_video, terminate_ffmpeg_process
+from app.renderer import (
+    extract_audio_waveform,
+    probe_video,
+    render_overlay_video,
+    terminate_ffmpeg_process,
+)
 from app.runtime import get_work_root
 from app.srt_parser import parse_srt_bytes
 
@@ -91,6 +97,7 @@ class JobManager:
         self._jobs: dict[str, JobRecord] = {}
         self._created_at: dict[str, float] = {}
         self._pitch_tasks: dict[str, PitchTaskRecord] = {}
+        self._waveforms: dict[tuple[str, int], dict[str, object]] = {}
         self._videos: dict[str, VideoSession] = {}
         self._asset_folders: dict[str, AssetFolderSession] = {}
         self._lock = Lock()
@@ -355,9 +362,34 @@ class JobManager:
         )
         with self._lock:
             self._videos[video_id] = session
+            self._invalidate_waveform_locked(video_id)
             stale_dirs = self._trim_recent_videos_locked()
         self._delete_dirs_outside_lock(stale_dirs)
         return session
+
+    def _invalidate_waveform_locked(self, video_id: str) -> None:
+        for key in [k for k in self._waveforms if k[0] == video_id]:
+            self._waveforms.pop(key, None)
+
+    def get_video_waveform(self, video_id: str, bins: int = 1000) -> dict[str, object] | None:
+        """Compute and cache normalized mono peak waveform in memory (never writes temp files)."""
+        safe_bins = max(32, min(4000, int(bins)))
+        session = self.get_video_session(video_id)
+        if session is None:
+            return None
+        cache_key = (video_id, safe_bins)
+        with self._lock:
+            cached = self._waveforms.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+        waveform = extract_audio_waveform(session.path, session.info, bins=safe_bins)
+        with self._lock:
+            if video_id in self._videos:
+                if len(self._waveforms) >= 32:
+                    oldest_key = next(iter(self._waveforms))
+                    self._waveforms.pop(oldest_key, None)
+                self._waveforms[cache_key] = waveform
+        return dict(waveform)
 
     def register_external_video(self, video_path: Path) -> VideoSession:
         """Bookmark a user-picked local video in-place (zero copy) and re-probe if file changed on disk."""
@@ -411,9 +443,34 @@ class JobManager:
         )
         with self._lock:
             self._videos[video_id] = session
+            self._invalidate_waveform_locked(video_id)
             stale_dirs = self._trim_recent_videos_locked()
         self._delete_dirs_outside_lock(stale_dirs)
         return session
+
+    def _invalidate_waveform_locked(self, video_id: str) -> None:
+        for key in [k for k in self._waveforms if k[0] == video_id]:
+            self._waveforms.pop(key, None)
+
+    def get_video_waveform(self, video_id: str, bins: int = 1000) -> dict[str, object] | None:
+        """Compute and cache normalized mono peak waveform in memory (never writes temp files)."""
+        safe_bins = max(32, min(4000, int(bins)))
+        session = self.get_video_session(video_id)
+        if session is None:
+            return None
+        cache_key = (video_id, safe_bins)
+        with self._lock:
+            cached = self._waveforms.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+        waveform = extract_audio_waveform(session.path, session.info, bins=safe_bins)
+        with self._lock:
+            if video_id in self._videos:
+                if len(self._waveforms) >= 32:
+                    oldest_key = next(iter(self._waveforms))
+                    self._waveforms.pop(oldest_key, None)
+                self._waveforms[cache_key] = waveform
+        return dict(waveform)
 
     def list_recent_videos(self) -> list[dict]:
         """Return ordered recent video metadata dicts (newest first)."""
@@ -503,6 +560,7 @@ class JobManager:
                 file_mtime_ns=cur_mtime,
             )
             self._videos[video_id] = updated
+            self._invalidate_waveform_locked(video_id)
             self._save_recent_videos_locked()
             return updated
 
@@ -515,6 +573,7 @@ class JobManager:
                 return False
             active_ids = self._active_video_ids_locked()
             self._videos.pop(video_id, None)
+            self._invalidate_waveform_locked(video_id)
             self._save_recent_videos_locked()
             if video_id not in active_ids:
                 d = self._collect_cached_video_dir_if_safe(session)
@@ -728,9 +787,12 @@ class JobManager:
         excluded_codes: set[str] | None = None,
         override_assets_dir: Path | None = None,
         cleanup_override_assets_after: bool = True,
+        edit_plan: VideoEditPlan | None = None,
     ) -> JobRecord:
         """Register and asynchronously execute a render task."""
         layout.validate()
+        if edit_plan is not None:
+            edit_plan.validate()
 
         record = JobRecord(
             job_id=job_id,
@@ -773,6 +835,7 @@ class JobManager:
             frozen_excluded,
             override_assets_dir,
             cleanup_override_assets_after,
+            edit_plan,
         )
         return self._snapshot_record(record)
 
@@ -790,13 +853,27 @@ class JobManager:
         excluded_codes: frozenset[str] = frozenset(),
         override_assets_dir: Path | None = None,
         cleanup_override_assets_after: bool = True,
+        edit_plan: VideoEditPlan | None = None,
     ) -> None:
         try:
             self._update(job_id, status="running", progress=5, message="正在探测源视频时长与画面信息…")
             video_info = probe_video(video_path)
 
+            active_edit_plan: VideoEditPlan | None = None
+            effective_duration_ms = video_info.duration_ms
+            if edit_plan is not None:
+                clamped_plan = edit_plan.clamp_to_duration(video_info.duration_ms)
+                clamped_plan.validate(video_info.duration_ms)
+                if clamped_plan.has_effective_edits(video_info.duration_ms):
+                    active_edit_plan = clamped_plan
+                    effective_duration_ms = clamped_plan.output_duration_ms
+
             self._update(job_id, progress=10, message="正在解析时间轴文件（支持单/双时间戳）…")
-            srt_result = parse_srt_bytes(srt_bytes, default_end_ms=video_info.duration_ms)
+            srt_result = (
+                parse_srt_bytes(srt_bytes, default_end_ms=effective_duration_ms)
+                if srt_bytes.strip()
+                else parse_srt_bytes(b"", default_end_ms=effective_duration_ms)
+            )
 
             self._update(job_id, progress=15, message="正在缩放贴图并准备透明画布缓存…")
             if excluded_codes or override_assets_dir is not None:
@@ -835,6 +912,7 @@ class JobManager:
                 layout=layout,
                 output_path=output_path,
                 video_info=video_info,
+                edit_plan=active_edit_plan,
                 on_progress=_on_render_progress,
             )
 
@@ -922,7 +1000,13 @@ class JobManager:
                 setattr(record, key, value)
             record.updated_at = time.time()
 
-    def submit_pitch_task(self, video_id: str, config: PitchDetectConfig | None = None) -> PitchTaskRecord:
+    def submit_pitch_task(
+        self,
+        video_id: str,
+        config: PitchDetectConfig | None = None,
+        *,
+        edit_plan: VideoEditPlan | None = None,
+    ) -> PitchTaskRecord:
         """Register and asynchronously run offline monophonic pitch detection on a cached/external video."""
         cfg = config or PitchDetectConfig()
         cfg.validate()
@@ -932,7 +1016,15 @@ class JobManager:
             raise FileNotFoundError("源视频会话已过期或原文件已移动，请重新选择视频。")
         if not session.info.has_audio:
             raise PitchDetectError("当前源视频没有音轨，无法执行自动听音识别。")
-        if session.info.duration_ms > cfg.max_duration_ms:
+
+        validated_plan: VideoEditPlan | None = None
+        effective_dur_ms = session.info.duration_ms
+        if edit_plan is not None and edit_plan.clips:
+            validated_plan = edit_plan.clamp_to_duration(session.info.duration_ms)
+            validated_plan.validate(session.info.duration_ms)
+            effective_dur_ms = validated_plan.output_duration_ms
+
+        if effective_dur_ms > cfg.max_duration_ms:
             max_min = int(round(cfg.max_duration_ms / 60000.0))
             raise PitchDetectError(f"当前视频时长超过离线自动听音上限（{max_min} 分钟），请先裁剪后再识别。")
 
@@ -959,6 +1051,7 @@ class JobManager:
             session.path,
             session.info,
             cfg,
+            validated_plan,
         )
         return self._snapshot_pitch_task(record)
 
@@ -968,6 +1061,7 @@ class JobManager:
         video_path: Path,
         video_info: VideoInfo,
         config: PitchDetectConfig,
+        edit_plan: VideoEditPlan | None = None,
     ) -> None:
         with self._lock:
             record = self._pitch_tasks.get(task_id)
@@ -1006,6 +1100,7 @@ class JobManager:
                 on_progress=_on_progress,
                 cancel_event=cancel_event,
                 on_process_started=_on_proc_started,
+                edit_plan=edit_plan,
             )
             if cancel_event.is_set():
                 self._update_pitch_task(task_id, status="cancelled", stage_text="已取消自动听音识别。")

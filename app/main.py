@@ -27,7 +27,14 @@ from app.assets import (
     normalize_asset_code,
 )
 from app.jobs import JobManager
-from app.models import LayoutConfig, PitchDetectConfig, PitchTaskRecord, VideoSession
+from app.models import (
+    LayoutConfig,
+    PitchDetectConfig,
+    PitchTaskRecord,
+    VideoClipSegment,
+    VideoEditPlan,
+    VideoSession,
+)
 from app.pitch_detector import PitchDetectError
 from app.runtime import (
     get_web_dir,
@@ -195,6 +202,62 @@ def _parse_optional_json_float(value: object, field_label: str) -> float | None:
     if not math.isfinite(parsed):
         raise HTTPException(status_code=400, detail=f"{field_label}必须是有限数字。")
     return parsed
+
+
+def _parse_video_edit_plan(raw_value: object) -> VideoEditPlan | None:
+    """Parse and validate optional non-destructive VideoEditPlan from JSON string or dict."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, str):
+        stripped = raw_value.strip()
+        if not stripped:
+            return None
+        try:
+            obj = json.loads(stripped)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="视频剪辑参数 JSON 格式无效。") from exc
+    elif isinstance(raw_value, dict):
+        obj = raw_value
+    else:
+        raise HTTPException(status_code=400, detail="视频剪辑参数格式无效。")
+
+    if not isinstance(obj, dict):
+        raise HTTPException(status_code=400, detail="视频剪辑参数必须是对象。")
+
+    raw_clips = obj.get("clips")
+    if not isinstance(raw_clips, list) or not raw_clips:
+        raise HTTPException(status_code=400, detail="剪辑方案必须至少包含 1 个保留视频片段。")
+
+    clips: list[VideoClipSegment] = []
+    for idx, item in enumerate(raw_clips):
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail=f"第 {idx + 1} 段剪辑片段格式无效。")
+        start_ms = _parse_optional_json_int(item.get("source_start_ms", item.get("sourceStartMs")), "片段开始时间")
+        end_ms = _parse_optional_json_int(item.get("source_end_ms", item.get("sourceEndMs")), "片段结束时间")
+        if start_ms is None or end_ms is None:
+            raise HTTPException(status_code=400, detail=f"第 {idx + 1} 段剪辑片段缺少起止时间。")
+        clip_id = str(item.get("clip_id") or item.get("id") or f"clip_{idx + 1}").strip() or f"clip_{idx + 1}"
+        clips.append(VideoClipSegment(clip_id=clip_id, source_start_ms=start_ms, source_end_ms=end_ms))
+
+    vol_raw = _parse_optional_json_float(obj.get("audio_volume", obj.get("volume")), "音量增益")
+    fade_in_raw = _parse_optional_json_int(obj.get("fade_in_ms", obj.get("fadeInMs")), "片头淡入")
+    fade_out_raw = _parse_optional_json_int(obj.get("fade_out_ms", obj.get("fadeOutMs")), "片尾淡出")
+    declick_raw = _parse_optional_json_int(obj.get("seam_declick_ms", obj.get("seamDeclickMs")), "接缝防爆音")
+    muted_raw = obj.get("audio_muted", obj.get("muted", False))
+
+    plan = VideoEditPlan(
+        clips=tuple(clips),
+        audio_volume=vol_raw if vol_raw is not None else 1.0,
+        audio_muted=bool(muted_raw),
+        fade_in_ms=fade_in_raw if fade_in_raw is not None else 0,
+        fade_out_ms=fade_out_raw if fade_out_raw is not None else 0,
+        seam_declick_ms=declick_raw if declick_raw is not None else 8,
+    )
+    try:
+        plan.validate()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"剪辑参数有误：{exc}") from exc
+    return plan
 
 
 def _serialize_pitch_task(record: PitchTaskRecord) -> dict:
@@ -384,6 +447,17 @@ def create_app(
         mime, _ = mimetypes.guess_type(str(session.path))
         return FileResponse(path=session.path, media_type=mime or "video/mp4")
 
+    @app.get("/api/videos/{video_id}/waveform")
+    def get_video_waveform_endpoint(video_id: str, bins: int = 1000) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        try:
+            data = manager.get_video_waveform(video_id, bins=bins)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"提取音轨波形失败：{exc}") from exc
+        if data is None:
+            raise HTTPException(status_code=404, detail="源视频会话已过期，请重新选择视频。")
+        return JSONResponse(data)
+
     @app.post("/api/videos/{video_id}/detect-pitch", status_code=202)
     async def create_pitch_detection_task(video_id: str, request: Request) -> JSONResponse:
         body: dict = {}
@@ -426,9 +500,11 @@ def create_app(
             f_max_hz=f_max_hz,
         )
 
+        edit_plan = _parse_video_edit_plan(body.get("edit_plan"))
+
         manager: JobManager = app.state.job_manager
         try:
-            record = manager.submit_pitch_task(video_id, config)
+            record = manager.submit_pitch_task(video_id, config, edit_plan=edit_plan)
         except FileNotFoundError as exc:
             return JSONResponse(
                 status_code=404,
@@ -568,14 +644,18 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"排版缩放参数有误：{exc}") from exc
 
+            edit_plan = _parse_video_edit_plan(form.get("edit_plan"))
+
             srt_item = form.get("srt")
             srt_text_item = form.get("srt_text")
             if isinstance(srt_item, StarletteUploadFile) and srt_item.filename:
                 srt_bytes = await srt_item.read()
             elif isinstance(srt_text_item, str) and srt_text_item.strip():
                 srt_bytes = srt_text_item.encode("utf-8")
+            elif edit_plan is not None:
+                srt_bytes = b""
             else:
-                raise HTTPException(status_code=400, detail="请先打好时间轴或上传时间轴文件（.srt / .lrc / .txt）。")
+                raise HTTPException(status_code=400, detail="请先打好时间轴、上传时间轴文件，或剪辑视频后再导出。")
 
             manager: JobManager = app.state.job_manager
 
@@ -664,6 +744,7 @@ def create_app(
                     excluded_codes=job_excluded_codes,
                     override_assets_dir=override_assets_dir,
                     cleanup_override_assets_after=True,
+                    edit_plan=edit_plan,
                 )
             except HTTPException:
                 shutil.rmtree(work_dir, ignore_errors=True)

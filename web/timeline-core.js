@@ -274,12 +274,374 @@
     return Math.abs(hash) % len;
   }
 
+  // === Non-destructive single-video EDL dual-coordinate & ripple helpers (Spec 011) ===
+  const MIN_VIDEO_CLIP_MS = 200;
+  const MAX_VIDEO_CLIPS = 50;
+
+  function createDefaultClips(sourceDurationMs) {
+    const dur = Math.round(Number(sourceDurationMs) || 0);
+    if (!Number.isFinite(dur) || dur <= 0) return [];
+    return [{ id: "clip_1", sourceStartMs: 0, sourceEndMs: dur }];
+  }
+
+  function getClipOutputRanges(clips) {
+    const list = Array.isArray(clips) ? clips : [];
+    const ranges = [];
+    let cursor = 0;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      const s0 = Math.max(0, Math.round(Number(c.sourceStartMs) || 0));
+      const s1 = Math.max(s0, Math.round(Number(c.sourceEndMs) || 0));
+      const dur = s1 - s0;
+      if (dur <= 0) continue;
+      ranges.push({
+        id: String(c.id || `clip_${i + 1}`),
+        sourceStartMs: s0,
+        sourceEndMs: s1,
+        outputStartMs: cursor,
+        outputEndMs: cursor + dur,
+        durationMs: dur,
+      });
+      cursor += dur;
+    }
+    return ranges;
+  }
+
+  function getOutputDurationMs(clips, fallbackMs = 0) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length === 0) {
+      return Math.max(0, Math.round(Number(fallbackMs) || 0));
+    }
+    return ranges[ranges.length - 1].outputEndMs;
+  }
+
+  function isEditPlanModified(clips, audioOpts, sourceDurationMs) {
+    const opts = audioOpts || {};
+    if (opts.muted) return true;
+    const vol = typeof opts.volume === "number" && Number.isFinite(opts.volume) ? opts.volume : 1.0;
+    if (Math.abs(vol - 1.0) > 1e-4) return true;
+    if ((Number(opts.fadeInMs) || 0) > 0) return true;
+    if ((Number(opts.fadeOutMs) || 0) > 0) return true;
+
+    const srcDur = Math.round(Number(sourceDurationMs) || 0);
+    const ranges = getClipOutputRanges(clips);
+    if (srcDur <= 0 || ranges.length === 0) return false;
+    if (ranges.length !== 1) return true;
+    return ranges[0].sourceStartMs > 0 || ranges[0].sourceEndMs < srcDur;
+  }
+
+  function outputToSourceMs(clips, outMs) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length === 0) return null;
+    const total = ranges[ranges.length - 1].outputEndMs;
+    const clamped = Math.max(0, Math.min(total, Math.round(Number(outMs) || 0)));
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (clamped < r.outputEndMs || i === ranges.length - 1) {
+        const localOffset = Math.max(0, Math.min(r.durationMs, clamped - r.outputStartMs));
+        return {
+          sourceMs: r.sourceStartMs + localOffset,
+          clipIndex: i,
+          clip: r,
+        };
+      }
+    }
+    const last = ranges[ranges.length - 1];
+    return { sourceMs: last.sourceEndMs, clipIndex: ranges.length - 1, clip: last };
+  }
+
+  function mapSourcePointToOutput(clips, srcMs) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length === 0) {
+      return { outputMs: Math.max(0, Math.round(Number(srcMs) || 0)), inKept: true, clipIndex: -1 };
+    }
+    const target = Math.max(0, Math.round(Number(srcMs) || 0));
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (target < r.sourceStartMs) {
+        return { outputMs: r.outputStartMs, inKept: false, clipIndex: i };
+      }
+      if (target <= r.sourceEndMs) {
+        return {
+          outputMs: r.outputStartMs + (target - r.sourceStartMs),
+          inKept: true,
+          clipIndex: i,
+        };
+      }
+    }
+    const last = ranges[ranges.length - 1];
+    return { outputMs: last.outputEndMs, inKept: false, clipIndex: ranges.length - 1 };
+  }
+
+  function sourceToOutputMs(clips, srcMs) {
+    return mapSourcePointToOutput(clips, srcMs).outputMs;
+  }
+
+  function _makeUniqueClipId(existingClips, prefix = "clip_") {
+    const used = new Set((existingClips || []).map((c) => String(c.id || "")));
+    let n = existingClips ? existingClips.length + 1 : 1;
+    while (used.has(`${prefix}${n}`)) n += 1;
+    return `${prefix}${n}`;
+  }
+
+  function splitClipAtOutputMs(clips, outMs, minClipMs = MIN_VIDEO_CLIP_MS) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length === 0) {
+      return { ok: false, clips: [], reason: "请先加载源视频。" };
+    }
+    if (ranges.length >= MAX_VIDEO_CLIPS) {
+      return { ok: false, clips: clips.map((c) => ({ ...c })), reason: `最多支持保留 ${MAX_VIDEO_CLIPS} 段视频片段。` };
+    }
+    const minLen = Math.max(50, Math.round(Number(minClipMs) || MIN_VIDEO_CLIP_MS));
+    const cut = Math.round(Number(outMs) || 0);
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (cut > r.outputStartMs && cut < r.outputEndMs) {
+        const leftDur = cut - r.outputStartMs;
+        const rightDur = r.outputEndMs - cut;
+        if (leftDur < minLen || rightDur < minLen) {
+          return {
+            ok: false,
+            clips: clips.map((c) => ({ ...c })),
+            reason: `切点太靠近片段边缘（每段至少保留 ${(minLen / 1000).toFixed(2)} 秒）。`,
+          };
+        }
+        const splitSrc = r.sourceStartMs + leftDur;
+        const rightId = _makeUniqueClipId(ranges);
+        const next = [];
+        for (let j = 0; j < ranges.length; j++) {
+          const item = ranges[j];
+          if (j === i) {
+            next.push({ id: item.id, sourceStartMs: item.sourceStartMs, sourceEndMs: splitSrc });
+            next.push({ id: rightId, sourceStartMs: splitSrc, sourceEndMs: item.sourceEndMs });
+          } else {
+            next.push({ id: item.id, sourceStartMs: item.sourceStartMs, sourceEndMs: item.sourceEndMs });
+          }
+        }
+        return { ok: true, clips: next, leftId: r.id, rightId };
+      }
+    }
+    return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "请将播放头移到视频片段内部再分割。" };
+  }
+
+  function deleteClipRipple(clips, clipId) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length <= 1) {
+      return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "至少保留 1 段有效视频。" };
+    }
+    const idx = ranges.findIndex((r) => r.id === String(clipId));
+    if (idx < 0) {
+      return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "请先在视频轨选中要删除的片段。" };
+    }
+    const next = ranges
+      .filter((_, i) => i !== idx)
+      .map((r) => ({ id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: r.sourceEndMs }));
+    return { ok: true, clips: next, deletedIndex: idx };
+  }
+
+  function trimClipEdge(clips, clipId, edge, deltaMs, sourceDurationMs, minClipMs = MIN_VIDEO_CLIP_MS) {
+    const ranges = getClipOutputRanges(clips);
+    const idx = ranges.findIndex((r) => r.id === String(clipId));
+    if (idx < 0) {
+      return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "未找到要裁剪的视频片段。" };
+    }
+    const srcDur = Math.max(0, Math.round(Number(sourceDurationMs) || 0));
+    const cur = ranges[idx];
+    const effectiveMin = Math.min(Math.max(50, Math.round(Number(minClipMs) || MIN_VIDEO_CLIP_MS)), cur.durationMs);
+    const delta = Math.round(Number(deltaMs) || 0);
+    const prevEnd = idx > 0 ? ranges[idx - 1].sourceEndMs : 0;
+    const nextStart = idx + 1 < ranges.length ? ranges[idx + 1].sourceStartMs : Math.max(srcDur, cur.sourceEndMs);
+
+    let newStart = cur.sourceStartMs;
+    let newEnd = cur.sourceEndMs;
+    if (edge === "start") {
+      newStart = Math.max(prevEnd, Math.min(cur.sourceEndMs - effectiveMin, cur.sourceStartMs + delta));
+    } else if (edge === "end") {
+      newEnd = Math.min(nextStart, Math.max(cur.sourceStartMs + effectiveMin, cur.sourceEndMs + delta));
+    } else {
+      return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "无效裁剪边。" };
+    }
+
+    if (newStart === cur.sourceStartMs && newEnd === cur.sourceEndMs) {
+      return { ok: false, clips: ranges.map((r) => ({ id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: r.sourceEndMs })), changed: false };
+    }
+    const next = ranges.map((r, i) =>
+      i === idx
+        ? { id: r.id, sourceStartMs: newStart, sourceEndMs: newEnd }
+        : { id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: r.sourceEndMs }
+    );
+    return { ok: true, clips: next, changed: true };
+  }
+
+  function trimToInOutAtOutputMs(clips, edge, outMs, minClipMs = MIN_VIDEO_CLIP_MS) {
+    const ranges = getClipOutputRanges(clips);
+    if (ranges.length === 0) {
+      return { ok: false, clips: [], reason: "请先加载源视频。" };
+    }
+    const total = ranges[ranges.length - 1].outputEndMs;
+    const minLen = Math.min(Math.max(50, Math.round(Number(minClipMs) || MIN_VIDEO_CLIP_MS)), total);
+    const cut = Math.max(0, Math.min(total, Math.round(Number(outMs) || 0)));
+
+    if (edge === "in") {
+      if (cut <= 0) return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "播放头已在片头位置。" };
+      if (total - cut < minLen) {
+        return { ok: false, clips: clips.map((c) => ({ ...c })), reason: `至少保留 ${(minLen / 1000).toFixed(2)} 秒有效视频。` };
+      }
+      const next = [];
+      for (const r of ranges) {
+        if (r.outputEndMs <= cut) continue;
+        if (r.outputStartMs < cut && cut < r.outputEndMs) {
+          const trimSrc = r.sourceStartMs + (cut - r.outputStartMs);
+          if (r.sourceEndMs - trimSrc >= minLen || ranges[ranges.length - 1].id !== r.id) {
+            if (r.sourceEndMs > trimSrc) {
+              next.push({ id: r.id, sourceStartMs: trimSrc, sourceEndMs: r.sourceEndMs });
+            }
+          }
+        } else {
+          next.push({ id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: r.sourceEndMs });
+        }
+      }
+      if (next.length === 0 || getOutputDurationMs(next) < minLen) {
+        return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "至少保留 1 段有效视频。" };
+      }
+      return { ok: true, clips: next };
+    }
+
+    if (edge === "out") {
+      if (cut >= total) return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "播放头已在片尾位置。" };
+      if (cut < minLen) {
+        return { ok: false, clips: clips.map((c) => ({ ...c })), reason: `至少保留 ${(minLen / 1000).toFixed(2)} 秒有效视频。` };
+      }
+      const next = [];
+      for (const r of ranges) {
+        if (r.outputStartMs >= cut) break;
+        if (r.outputStartMs < cut && cut < r.outputEndMs) {
+          const trimSrc = r.sourceStartMs + (cut - r.outputStartMs);
+          if (trimSrc > r.sourceStartMs) {
+            next.push({ id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: trimSrc });
+          }
+        } else {
+          next.push({ id: r.id, sourceStartMs: r.sourceStartMs, sourceEndMs: r.sourceEndMs });
+        }
+      }
+      if (next.length === 0 || getOutputDurationMs(next) < minLen) {
+        return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "至少保留 1 段有效视频。" };
+      }
+      return { ok: true, clips: next };
+    }
+
+    return { ok: false, clips: clips.map((c) => ({ ...c })), reason: "无效入出点方向。" };
+  }
+
+  function remapTimelineEventsForEdit(events, oldClips, newClips) {
+    const list = Array.isArray(events) ? events : [];
+    if (list.length === 0) return [];
+    const oldRanges = getClipOutputRanges(oldClips);
+    const newRanges = getClipOutputRanges(newClips);
+    if (oldRanges.length === 0 || newRanges.length === 0) {
+      return list.map((e) => ({ ...e }));
+    }
+
+    const oldTotalMs = oldRanges[oldRanges.length - 1].outputEndMs;
+    const resolved = resolveTimeline(list, oldTotalMs);
+    let maxId = 0;
+    for (const ev of list) {
+      if (typeof ev.id === "number" && ev.id > maxId) maxId = ev.id;
+    }
+
+    const mapped = [];
+    for (const ev of resolved) {
+      const evStart = Math.max(0, Math.round(Number(ev.startMs) || 0));
+      const evEndRaw = ev.computedEndMs != null ? Math.round(Number(ev.computedEndMs)) : oldTotalMs;
+      const evEnd = Math.max(evStart, Math.min(oldTotalMs, evEndRaw));
+      if (evEnd <= evStart) continue;
+
+      // Project [evStart, evEnd] from old output space -> source space sub-intervals
+      const srcPieces = [];
+      for (const r of oldRanges) {
+        if (r.outputEndMs <= evStart) continue;
+        if (r.outputStartMs >= evEnd) break;
+        const ovStart = Math.max(evStart, r.outputStartMs);
+        const ovEnd = Math.min(evEnd, r.outputEndMs);
+        if (ovEnd > ovStart) {
+          srcPieces.push([
+            r.sourceStartMs + (ovStart - r.outputStartMs),
+            r.sourceStartMs + (ovEnd - r.outputStartMs),
+          ]);
+        }
+      }
+      if (srcPieces.length === 0) continue;
+
+      // Intersect source sub-intervals with newClips -> new output space intervals
+      const newOutPieces = [];
+      for (const [sp0, sp1] of srcPieces) {
+        for (const nr of newRanges) {
+          if (nr.sourceEndMs <= sp0) continue;
+          if (nr.sourceStartMs >= sp1) break;
+          const is0 = Math.max(sp0, nr.sourceStartMs);
+          const is1 = Math.min(sp1, nr.sourceEndMs);
+          if (is1 > is0) {
+            newOutPieces.push([
+              nr.outputStartMs + (is0 - nr.sourceStartMs),
+              nr.outputStartMs + (is1 - nr.sourceStartMs),
+            ]);
+          }
+        }
+      }
+      if (newOutPieces.length === 0) continue;
+
+      const mergedOut = mergeIntervals(newOutPieces);
+      for (let pIdx = 0; pIdx < mergedOut.length; pIdx++) {
+        const [ns, ne] = mergedOut[pIdx];
+        if (ne <= ns) continue;
+        const keepOriginalId = pIdx === 0;
+        const pieceId = keepOriginalId ? ev.id : ++maxId;
+        mapped.push({
+          ...ev,
+          id: pieceId,
+          startMs: ns,
+          endMs: ev.endMs == null ? null : ne,
+          _mappedEndMs: ne,
+        });
+      }
+    }
+
+    mapped.sort((a, b) => a.startMs - b.startMs || a.id - b.id);
+
+    // For single-timestamp entries (endMs === null), if a following entry was deleted leaving a true gap
+    // before the next surviving entry (or before end), ensure explicit endMs only if there was a clear gap.
+    const out = [];
+    for (let i = 0; i < mapped.length; i++) {
+      const cur = mapped[i];
+      // Deduplicate consecutive empty clear markers at the exact same timestamp
+      if (
+        cur.code === "" &&
+        out.length > 0 &&
+        out[out.length - 1].code === "" &&
+        out[out.length - 1].startMs === cur.startMs
+      ) {
+        continue;
+      }
+      const clean = {
+        id: cur.id,
+        startMs: cur.startMs,
+        endMs: cur.endMs,
+        code: cur.code,
+        fromQueue: Boolean(cur.fromQueue),
+      };
+      out.push(clean);
+    }
+    return out;
+  }
+
   const api = {
     TL_MIN_PX_PER_SEC,
     TL_MAX_PX_PER_SEC,
     TL_RIGHT_PAD_PX,
     MIN_MAJOR_PX,
     RULER_STEPS,
+    MIN_VIDEO_CLIP_MS,
+    MAX_VIDEO_CLIPS,
     resolveTimeline,
     getTrackTotalDurationMs,
     getFitPxPerSec,
@@ -294,6 +656,18 @@
     resolveEffectiveTimeline,
     computeGapIntervals,
     clipColorIndex,
+    createDefaultClips,
+    getClipOutputRanges,
+    getOutputDurationMs,
+    isEditPlanModified,
+    outputToSourceMs,
+    mapSourcePointToOutput,
+    sourceToOutputMs,
+    splitClipAtOutputMs,
+    deleteClipRipple,
+    trimClipEdge,
+    trimToInOutAtOutputMs,
+    remapTimelineEventsForEdit,
   };
 
   if (typeof module !== "undefined" && module.exports) {

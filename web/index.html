@@ -638,6 +638,41 @@
       <div id="tlResizer" class="tl-resizer" title="拖动调整时间轴高度"></div>
 
       <div class="tl-toolbar">
+        <div id="editToolbarGroup" class="tl-edit-group" aria-label="轻量剪辑与音频处理">
+          <button id="splitClipBtn" type="button" class="btn btn-quiet btn-xs" disabled title="在播放头位置分割视频片段（S）">分割 <kbd>S</kbd></button>
+          <button id="deleteClipBtn" type="button" class="btn btn-quiet btn-xs" disabled title="波纹删除当前选中的视频片段（Delete）">删段</button>
+          <button id="trimInBtn" type="button" class="btn btn-quiet btn-xs" disabled title="将当前播放头设为片头入点（I）">入点 <kbd>I</kbd></button>
+          <button id="trimOutBtn" type="button" class="btn btn-quiet btn-xs" disabled title="将当前播放头设为片尾出点（O）">出点 <kbd>O</kbd></button>
+          <div id="audioEditMenu" class="audio-edit-menu">
+            <button id="audioEditMenuBtn" type="button" class="btn btn-quiet btn-xs" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="audioEditPop" title="调整成片音量、静音与片头/片尾淡入淡出">
+              <span id="audioEditBtnLabel">音频</span><span class="caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="audioEditPop" class="audio-edit-pop hidden" role="dialog" aria-label="音频与淡入淡出设置">
+              <div class="audio-pop-row">
+                <label for="editAudioVolSlider">成片音量</label>
+                <span id="editAudioVolVal" class="audio-pop-val">100%</span>
+              </div>
+              <input id="editAudioVolSlider" type="range" min="0" max="200" step="5" value="100" />
+              <div id="editAudioBoostHint" class="audio-pop-hint hidden">预览最高 100%，超出增益导出时生效</div>
+              <label class="audio-pop-check">
+                <input id="editAudioMuted" type="checkbox" />
+                <span>静音导出（去掉原视频声音）</span>
+              </label>
+              <div class="audio-pop-grid">
+                <div class="field">
+                  <label for="editFadeInSec">片头淡入 <span class="unit">秒</span></label>
+                  <input id="editFadeInSec" type="number" min="0" max="3" step="0.1" value="0" />
+                </div>
+                <div class="field">
+                  <label for="editFadeOutSec">片尾淡出 <span class="unit">秒</span></label>
+                  <input id="editFadeOutSec" type="number" min="0" max="3" step="0.1" value="0" />
+                </div>
+              </div>
+            </div>
+          </div>
+          <button id="resetEditBtn" type="button" class="link-btn btn-danger-text hidden" title="还原为未剪辑完整源视频（可 Ctrl+Z 撤销）">重置剪辑</button>
+        </div>
+
         <div id="tapControlsWrap" class="tl-tap-wrap hidden">
           <div id="tapToolbarGroup" class="tl-group">
             <button id="stampNextBtn" type="button" class="btn btn-primary btn-sm">打下一拍 <kbd>Space</kbd></button>

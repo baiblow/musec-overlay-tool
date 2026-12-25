@@ -26,10 +26,11 @@ import time
 import numpy as np
 
 from app.assets import normalize_asset_code
-from app.models import PitchDetectConfig, PitchDetectResult, TimelineEvent, VideoInfo
+from app.models import PitchDetectConfig, PitchDetectResult, TimelineEvent, VideoEditPlan, VideoInfo
 from app.renderer import (
     _drain_stderr,
     _hidden_subprocess_kwargs,
+    build_audio_clips_filter_parts,
     register_active_ffmpeg_process,
     terminate_ffmpeg_process,
     unregister_active_ffmpeg_process,
@@ -605,21 +606,35 @@ def detect_monophonic_pitch(
     on_progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
     on_process_started: Callable[[subprocess.Popen | None], None] | None = None,
+    edit_plan: VideoEditPlan | None = None,
     clip_segments: list[tuple[int, int]] | None = None,
 ) -> PitchDetectResult:
     """Detect monophonic instrument pitch timeline from video_path offline using FFmpeg + NumPy."""
-    _ = clip_segments  # Reserved for Step 3 non-destructive video trim integration.
+    _ = clip_segments
     t0 = time.monotonic()
     cfg = config or PitchDetectConfig()
     cfg.validate()
 
     if not video_info.has_audio:
         raise PitchDetectError("当前源视频没有音轨，无法执行自动听音识别。")
-    if video_info.duration_ms > cfg.max_duration_ms:
-        max_min = int(round(cfg.max_duration_ms / 60000.0))
-        raise PitchDetectError(f"当前视频时长超过离线自动听音上限（{max_min} 分钟），请先裁剪后再识别。")
     if not video_path.is_file():
         raise PitchDetectError("源视频文件不存在或已被移动，请重新选择视频。")
+
+    active_plan: VideoEditPlan | None = None
+    if edit_plan is not None and edit_plan.clips:
+        clamped = edit_plan.clamp_to_duration(video_info.duration_ms)
+        clamped.validate(video_info.duration_ms)
+        if (
+            len(clamped.clips) != 1
+            or clamped.clips[0].source_start_ms > 0
+            or clamped.clips[0].source_end_ms < max(0, video_info.duration_ms - 10)
+        ):
+            active_plan = clamped
+
+    effective_duration_ms = active_plan.output_duration_ms if active_plan is not None else video_info.duration_ms
+    if effective_duration_ms > cfg.max_duration_ms:
+        max_min = int(round(cfg.max_duration_ms / 60000.0))
+        raise PitchDetectError(f"当前视频时长超过离线自动听音上限（{max_min} 分钟），请先裁剪后再识别。")
 
     ffmpeg = resolve_ffmpeg()
     if not ffmpeg.available or ffmpeg.path is None:
@@ -632,46 +647,79 @@ def detect_monophonic_pitch(
     if on_progress is not None:
         on_progress(5, "正在静默解码源视频音轨并滤除杂音…")
 
-    # Build audio filtergraph synchronized with renderer.py PTS offset behavior.
-    filters: list[str] = []
-    offset_sec = float(video_info.video_start_offset_sec or 0.0)
-    duration_sec = max(0.05, video_info.duration_ms / 1000.0)
-    offset_ms = int(round(offset_sec * 1000))
-    if offset_sec > 0.005:
-        if video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50:
-            filters.append(f"atrim=start={offset_sec:.6f}:end={offset_sec + duration_sec:.6f}")
-            filters.append("asetpts=PTS-STARTPTS")
-        else:
-            filters.append(f"atrim=end={duration_sec:.6f}")
-            filters.append("asetpts=PTS-STARTPTS")
-    else:
-        filters.append("aresample=async=1:first_pts=0")
-
     hp_hz = max(45.0, f_min_hz * 0.8)
     lp_hz = min(9000.0, f_max_hz * 2.5)
-    filters.append(f"highpass=f={hp_hz:.2f}")
-    filters.append(f"lowpass=f={lp_hz:.2f}")
+    duration_sec = max(0.05, effective_duration_ms / 1000.0)
 
-    cmd = [
-        str(ffmpeg.path),
-        "-hide_banner",
-        "-v",
-        "error",
-        "-i",
-        str(video_path),
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        str(_SR),
-        "-af",
-        ",".join(filters),
-        "-f",
-        "f32le",
-        "pipe:1",
-    ]
+    if active_plan is not None:
+        # Reuse the exact edited clip slicing (apad + atrim + concat) without export fade/mute
+        # so detected .lrc timestamps match edited output_ms 1:1.
+        fc_parts = build_audio_clips_filter_parts(
+            "[0:a:0]",
+            video_info,
+            active_plan,
+            apply_output_fx=False,
+            output_label="a_edit",
+        )
+        fc_parts.append(f"[a_edit]highpass=f={hp_hz:.2f},lowpass=f={lp_hz:.2f}[a_out]")
+        cmd = [
+            str(ffmpeg.path),
+            "-hide_banner",
+            "-v",
+            "error",
+            "-i",
+            str(video_path),
+            "-filter_complex",
+            ";".join(fc_parts),
+            "-map",
+            "[a_out]",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(_SR),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+    else:
+        # Build audio filtergraph synchronized with renderer.py PTS offset behavior.
+        filters: list[str] = []
+        offset_sec = float(video_info.video_start_offset_sec or 0.0)
+        offset_ms = int(round(offset_sec * 1000))
+        if offset_sec > 0.005:
+            if video_info.audio_duration_ms is None or video_info.audio_duration_ms > offset_ms + 50:
+                filters.append(f"atrim=start={offset_sec:.6f}:end={offset_sec + duration_sec:.6f}")
+                filters.append("asetpts=PTS-STARTPTS")
+            else:
+                filters.append(f"atrim=end={duration_sec:.6f}")
+                filters.append("asetpts=PTS-STARTPTS")
+        else:
+            filters.append("aresample=async=1:first_pts=0")
+
+        filters.append(f"highpass=f={hp_hz:.2f}")
+        filters.append(f"lowpass=f={lp_hz:.2f}")
+
+        cmd = [
+            str(ffmpeg.path),
+            "-hide_banner",
+            "-v",
+            "error",
+            "-i",
+            str(video_path),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(_SR),
+            "-af",
+            ",".join(filters),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
 
     proc = subprocess.Popen(
         cmd,
@@ -876,7 +924,7 @@ def detect_monophonic_pitch(
         frame_times_ms,
         midi_min=midi_min,
         unvoiced_state=unvoiced_state,
-        duration_ms=video_info.duration_ms,
+        duration_ms=effective_duration_ms,
         min_note_ms=min_note_ms,
         min_silence_ms=cfg.min_silence_ms,
         max_gap_merge_ms=cfg.max_gap_merge_ms,

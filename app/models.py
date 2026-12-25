@@ -248,3 +248,97 @@ class PitchTaskRecord:
     updated_at: float = 0.0
     cancel_event: Event = field(default_factory=Event)
     active_proc: object | None = None
+
+
+_MIN_VIDEO_CLIP_MS = 200
+_MAX_VIDEO_CLIPS = 50
+
+
+@dataclass(frozen=True)
+class VideoClipSegment:
+    """One kept source-video time range in a non-destructive edit plan (source_ms coords)."""
+
+    clip_id: str
+    source_start_ms: int
+    source_end_ms: int
+
+    @property
+    def duration_ms(self) -> int:
+        return max(0, int(self.source_end_ms) - int(self.source_start_ms))
+
+
+@dataclass(frozen=True)
+class VideoEditPlan:
+    """Non-destructive single-video EDL + audio gain/fade settings (Spec 011)."""
+
+    clips: tuple[VideoClipSegment, ...] = ()
+    audio_volume: float = 1.0
+    audio_muted: bool = False
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    seam_declick_ms: int = 8
+
+    @property
+    def output_duration_ms(self) -> int:
+        return sum(c.duration_ms for c in self.clips)
+
+    def validate(self, source_duration_ms: int | None = None) -> None:
+        if not self.clips:
+            raise ValueError("剪辑方案至少需要保留 1 段有效视频。")
+        if len(self.clips) > _MAX_VIDEO_CLIPS:
+            raise ValueError(f"单次剪辑最多支持保留 {_MAX_VIDEO_CLIPS} 段视频片段。")
+        if not math.isfinite(self.audio_volume) or not (0.0 <= self.audio_volume <= 2.0):
+            raise ValueError("音量增益必须在 0%–200%（0.0–2.0）之间。")
+        if not (0 <= self.fade_in_ms <= 3000):
+            raise ValueError("片头淡入时长必须在 0–3000 毫秒之间。")
+        if not (0 <= self.fade_out_ms <= 3000):
+            raise ValueError("片尾淡出时长必须在 0–3000 毫秒之间。")
+        if not (0 <= self.seam_declick_ms <= 50):
+            raise ValueError("接缝防爆音时长必须在 0–50 毫秒之间。")
+
+        min_clip_ms = (
+            _MIN_VIDEO_CLIP_MS
+            if (source_duration_ms is None or source_duration_ms >= _MIN_VIDEO_CLIP_MS)
+            else max(1, int(source_duration_ms))
+        )
+        prev_end = -1
+        for idx, clip in enumerate(self.clips):
+            if clip.source_start_ms < 0 or clip.source_end_ms <= clip.source_start_ms:
+                raise ValueError(f"第 {idx + 1} 段剪辑区间无效（起止时间必须合法且结束大于开始）。")
+            if prev_end > clip.source_start_ms:
+                raise ValueError("剪辑片段必须按源视频时间升序排列且不能重叠。")
+            if source_duration_ms is not None and clip.source_end_ms > source_duration_ms + 50:
+                raise ValueError("剪辑片段结束时间超出了源视频总时长。")
+            if clip.duration_ms < min_clip_ms:
+                raise ValueError(f"第 {idx + 1} 段视频过短，每段至少需保留 {min_clip_ms} 毫秒。")
+            prev_end = clip.source_end_ms
+
+    def clamp_to_duration(self, source_duration_ms: int) -> VideoEditPlan:
+        """Clamp tiny rounding overshoots at the final boundary to exact source_duration_ms."""
+        safe_dur = max(1, int(source_duration_ms))
+        clamped: list[VideoClipSegment] = []
+        for clip in self.clips:
+            s0 = max(0, min(safe_dur - 1, int(clip.source_start_ms)))
+            s1 = max(s0 + 1, min(safe_dur, int(clip.source_end_ms)))
+            clamped.append(VideoClipSegment(clip.clip_id, s0, s1))
+        return VideoEditPlan(
+            clips=tuple(clamped),
+            audio_volume=float(self.audio_volume),
+            audio_muted=bool(self.audio_muted),
+            fade_in_ms=int(self.fade_in_ms),
+            fade_out_ms=int(self.fade_out_ms),
+            seam_declick_ms=int(self.seam_declick_ms),
+        )
+
+    def has_effective_edits(self, source_duration_ms: int) -> bool:
+        """Return True if clips or audio settings differ from the untouched source video."""
+        if self.audio_muted or abs(self.audio_volume - 1.0) > 1e-4:
+            return True
+        if self.fade_in_ms > 0 or self.fade_out_ms > 0:
+            return True
+        if not self.clips:
+            return False
+        if len(self.clips) != 1:
+            return True
+        only = self.clips[0]
+        return only.source_start_ms > 0 or only.source_end_ms < max(0, int(source_duration_ms) - 10)

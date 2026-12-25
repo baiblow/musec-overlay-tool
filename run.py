@@ -633,6 +633,7 @@ class DesktopApi:
         self._dirty_state = {
             "timelineDirty": False,
             "layoutDirty": False,
+            "editDirty": False,
             "unsavedOutput": False,
             "isRendering": False,
         }
@@ -1009,7 +1010,7 @@ class DesktopApi:
     def set_dirty_state(self, state_dict: object) -> dict:
         if isinstance(state_dict, dict):
             with self._lock:
-                for key in ("timelineDirty", "layoutDirty", "unsavedOutput", "isRendering"):
+                for key in ("timelineDirty", "layoutDirty", "editDirty", "unsavedOutput", "isRendering"):
                     if key in state_dict:
                         self._dirty_state[key] = bool(state_dict[key])
         return {"ok": True}

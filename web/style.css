@@ -2040,7 +2040,7 @@ h2 {
 }
 
 .tl-label-video {
-  height: 28px;
+  height: 36px;
 }
 
 .tl-label-sticker {
@@ -2100,26 +2100,170 @@ h2 {
 }
 
 .tl-lane-video {
-  height: 28px;
+  height: 36px;
 }
 
 .tl-video-bar {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 0;
-  display: flex;
-  align-items: center;
-  padding: 0 8px;
-  border-radius: 3px;
-  background: var(--bg-3);
+  inset: 0;
+  pointer-events: auto;
+}
+
+.tl-vclip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 4px;
+  background: var(--bg-2);
   border: 1px solid var(--line);
-  color: var(--text-3);
-  font-size: 10.5px;
+  overflow: hidden;
+  user-select: none;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.tl-vclip:hover {
+  border-color: var(--text-3);
+}
+
+.tl-vclip.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.tl-vclip-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  opacity: 0.72;
+}
+
+.tl-vclip-label {
+  position: relative;
+  z-index: 2;
+  display: inline-block;
+  max-width: calc(100% - 14px);
+  margin: 2px 7px 0;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(17, 19, 23, 0.56);
+  color: #e7e9ee;
+  font-size: 10px;
+  line-height: 1.45;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+}
+
+:root[data-theme="light"] .tl-vclip-label {
+  background: rgba(247, 248, 250, 0.78);
+  color: var(--text-1);
+}
+
+.tl-vclip-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 3;
+  cursor: ew-resize;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+
+.tl-vclip-handle:hover,
+.tl-vclip.is-selected .tl-vclip-handle:hover {
+  background: rgba(61, 139, 255, 0.55);
+}
+
+.tl-vclip-handle-start {
+  left: 0;
+}
+
+.tl-vclip-handle-end {
+  right: 0;
+}
+
+/* ===== Timeline lightweight edit & audio popover (Spec 011) ===== */
+.tl-edit-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.tl-edit-group .btn.is-active-edit {
+  color: var(--accent);
+  background: var(--accent-weak);
+}
+
+.audio-edit-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.audio-edit-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 45;
+  width: 232px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  box-shadow: var(--popover-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audio-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.audio-pop-val {
+  font-family: var(--mono);
+  color: var(--text-1);
+}
+
+.audio-edit-pop input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.audio-pop-hint {
+  font-size: 11px;
+  color: var(--warn);
+  line-height: 1.35;
+}
+
+.audio-pop-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.audio-pop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.audio-pop-grid .field {
+  margin-bottom: 0;
 }
 
 .tl-lane-sticker {

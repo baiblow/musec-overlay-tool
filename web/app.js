@@ -163,6 +163,20 @@
   const tlPlayhead = document.getElementById("tlPlayhead");
   const tlEmptyHint = document.getElementById("tlEmptyHint");
   const tlListView = document.getElementById("tlListView");
+  const splitClipBtn = document.getElementById("splitClipBtn");
+  const deleteClipBtn = document.getElementById("deleteClipBtn");
+  const trimInBtn = document.getElementById("trimInBtn");
+  const trimOutBtn = document.getElementById("trimOutBtn");
+  const audioEditMenuBtn = document.getElementById("audioEditMenuBtn");
+  const audioEditBtnLabel = document.getElementById("audioEditBtnLabel");
+  const audioEditPop = document.getElementById("audioEditPop");
+  const editAudioVolSlider = document.getElementById("editAudioVolSlider");
+  const editAudioVolVal = document.getElementById("editAudioVolVal");
+  const editAudioBoostHint = document.getElementById("editAudioBoostHint");
+  const editAudioMuted = document.getElementById("editAudioMuted");
+  const editFadeInSec = document.getElementById("editFadeInSec");
+  const editFadeOutSec = document.getElementById("editFadeOutSec");
+  const resetEditBtn = document.getElementById("resetEditBtn");
 
   const renderBtn = document.getElementById("renderBtn");
   const compactRenderBtn = document.getElementById("compactRenderBtn");
@@ -257,10 +271,27 @@
     nextEntryId: 1,
     undoStack: [],
 
+    // Non-destructive single-video EDL & audio waveform state (Spec 011)
+    videoClips: [], // [{ id, sourceStartMs, sourceEndMs }]
+    selectedVideoClipId: null,
+    editAudio: {
+      volume: 1.0,
+      muted: false,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+    },
+    waveformPeaks: [],
+    waveformDurationMs: 0,
+    waveformVideoId: null,
+    isSeekingClipJump: false,
+    clipJumpTimer: null,
+    clipTrimDrag: null,
+
     // Extensible dirty tracking (decoupled from render cache invalidation)
     dirty: {
       timeline: false,
       layout: false,
+      edit: false,
       output: false,
     },
     pendingExitAction: null, // "desktop" | "shutdown" | null
@@ -504,7 +535,13 @@
   }
 
   function hasAnyDirtyState() {
-    return Boolean(state.dirty.timeline || state.dirty.layout || state.dirty.output || state.isRendering);
+    return Boolean(
+      state.dirty.timeline ||
+        state.dirty.layout ||
+        state.dirty.edit ||
+        state.dirty.output ||
+        state.isRendering
+    );
   }
 
   function syncDirtyStateToDesktop() {
@@ -513,6 +550,7 @@
         window.pywebview.api.set_dirty_state({
           timelineDirty: Boolean(state.dirty.timeline),
           layoutDirty: Boolean(state.dirty.layout),
+          editDirty: Boolean(state.dirty.edit),
           unsavedOutput: Boolean(state.dirty.output),
           isRendering: Boolean(state.isRendering),
         });
@@ -547,6 +585,9 @@
       timeline: state.timeline.map((e) => ({ ...e })),
       queueCursor: state.queueCursor,
       nextEntryId: state.nextEntryId,
+      videoClips: state.videoClips.map((c) => ({ ...c })),
+      selectedVideoClipId: state.selectedVideoClipId,
+      editAudio: { ...state.editAudio },
     };
     state.undoStack.push(snapshot);
     if (state.undoStack.length > MAX_UNDO_STEPS) {
@@ -561,14 +602,27 @@
     state.timeline = prev.timeline.map((e) => ({ ...e }));
     state.queueCursor = Math.min(prev.queueCursor, state.queueCodes.length);
     state.nextEntryId = Math.max(state.nextEntryId, prev.nextEntryId || 1);
+    if (Array.isArray(prev.videoClips)) {
+      state.videoClips = prev.videoClips.map((c) => ({ ...c }));
+      state.selectedVideoClipId = prev.selectedVideoClipId || (state.videoClips[0] ? state.videoClips[0].id : null);
+    }
+    if (prev.editAudio) {
+      state.editAudio = { ...prev.editAudio };
+      syncAudioEditUi();
+      applyPreviewAudioSettings();
+    }
     invalidateTimelineCache();
     setDirtyFlag("timeline", true);
+    setDirtyFlag("edit", hasEffectiveVideoEdits());
+    updateEditToolbarUi();
     updateTapHud();
     renderTimelineTable();
     updateMissingCheck();
     updateOverlayVisual(true);
+    updateTimeUi();
+    updatePlayheadPosition(false);
     syncUndoMenuState();
-    statusText.textContent = "已撤销上一步时间轴修改。";
+    statusText.textContent = "已撤销上一步时间轴 / 剪辑修改。";
     return true;
   }
 
@@ -599,6 +653,7 @@
     closeAllMenus();
     closeSpeedMenu();
     closeTlMoreMenu();
+    closeAudioEditPop();
     state.pendingExitAction = actionType;
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     state.lastFocusedBeforeClose = prev && prev !== document.body && !prev.disabled ? prev : null;
@@ -607,23 +662,35 @@
     if (state.isRendering) reasons.push("视频正在合成中，退出会立即中断导出任务。");
     if (state.dirty.timeline) reasons.push("• 当前有未保存的时间轴修改");
     if (state.dirty.layout) reasons.push("• 当前有未保存的贴图位置 / 缩放改动");
+    if (state.dirty.edit) reasons.push("• 当前有未导出的视频剪辑 / 音频处理修改（需点击「开始合成视频」导出成品）");
     if (state.dirty.output) reasons.push("• 刚合成好的成品 MP4 尚未另存");
 
+    const hasDirectlySaveable = Boolean(state.dirty.timeline || state.dirty.layout || state.dirty.output);
+    const editOnlyDirty = Boolean(state.dirty.edit && !hasDirectlySaveable && !state.isRendering);
+
     if (unsavedCloseTitle) {
-      unsavedCloseTitle.textContent = state.isRendering ? "正在合成视频，确认退出？" : "退出前是否保存？";
+      unsavedCloseTitle.textContent = state.isRendering
+        ? "正在合成视频，确认退出？"
+        : editOnlyDirty
+          ? "视频剪辑尚未导出，确认退出？"
+          : "退出前是否保存？";
     }
     if (unsavedCloseMessage) {
       unsavedCloseMessage.textContent = reasons.join("\n") || "当前存在未保存的改动。";
     }
     if (saveAndExitBtn) {
-      saveAndExitBtn.classList.toggle("hidden", Boolean(state.isRendering));
+      saveAndExitBtn.classList.toggle("hidden", Boolean(state.isRendering) || editOnlyDirty);
     }
     if (discardAndExitBtn) {
-      discardAndExitBtn.textContent = state.isRendering ? "中断合成并退出" : "不保存直接退出";
+      discardAndExitBtn.textContent = state.isRendering
+        ? "中断合成并退出"
+        : editOnlyDirty
+          ? "放弃剪辑并退出"
+          : "不保存直接退出";
     }
 
     unsavedCloseDialog.classList.remove("hidden");
-    const focusTarget = !state.isRendering && saveAndExitBtn ? saveAndExitBtn : cancelExitBtn;
+    const focusTarget = !state.isRendering && !editOnlyDirty && saveAndExitBtn ? saveAndExitBtn : cancelExitBtn;
     if (focusTarget) focusTarget.focus();
   }
 
@@ -656,6 +723,7 @@
           state.isRendering = false;
           state.dirty.timeline = false;
           state.dirty.layout = false;
+          state.dirty.edit = false;
           state.dirty.output = false;
           if (healthBadge) healthBadge.textContent = "后台服务已关闭";
           statusText.textContent = "本地服务已安全关闭，现在可以直接关闭此浏览器标签页。";
@@ -859,6 +927,7 @@
     if (!appMenubar) return;
     closeSpeedMenu();
     closeTlMoreMenu();
+    closeAudioEditPop();
     syncMenuStates();
     state.openMenuId = menuId;
     for (const root of appMenubar.querySelectorAll(".ps-menu-root")) {
@@ -961,8 +1030,9 @@
         ["Ctrl + S", "保存时间轴与贴图排版（二次静默覆写原文件）"],
         ["Ctrl + Shift + S", "时间轴另存为（.lrc / .srt）"],
         ["Ctrl + E", "开始合成视频 / 导出 MP4"],
-        ["Ctrl + Z", "撤销最近一步时间轴修改（最多 20 步）"],
-        ["Space（默认导入模式）", "播放 / 暂停源视频"],
+        ["Ctrl + Z", "撤销最近一步时间轴 / 视频剪辑 / 音频修改（最多 20 步）"],
+        ["S / I / O / Delete（非打轴模式）", "分割视频 / 裁掉之前(入点) / 裁掉之后(出点) / 波纹删段"],
+        ["Space（默认导入/听音模式）", "播放 / 暂停源视频"],
         ["Space / C / Backspace（手动打轴）", "打下一拍 / 清屏留白 / 撤回上一拍"],
         ["Tab / Enter / F2（轨道片段）", "聚焦 / 跳转起点 / 切列表编辑编码"],
         ["Ctrl + 滚轮", "在鼠标位置缩放时间轴轨道"],
@@ -1282,9 +1352,7 @@
   }
 
   function serializeTimelineAsLrc(includeLayoutMeta = true) {
-    const totalDur =
-      state.videoDurationMs ||
-      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const totalDur = getEffectiveOutputDurationMs() || null;
     const effective = TC.resolveEffectiveTimeline(getResolvedTimeline(), totalDur);
     const lines = [];
     if (includeLayoutMeta) {
@@ -1316,9 +1384,7 @@
   }
 
   function serializeTimelineAsSrt() {
-    const totalDur =
-      state.videoDurationMs ||
-      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const totalDur = getEffectiveOutputDurationMs() || null;
     const effective = TC.resolveEffectiveTimeline(getResolvedTimeline(), totalDur);
     const blocks = [];
     let num = 1;
@@ -2241,6 +2307,7 @@
     state.videoDurationMs = data.duration_ms || 0;
     state.lastCompletedJobId = null;
     state.pxPerSec = 0;
+    resetVideoEditState(state.videoDurationMs);
     setDirtyFlag("output", false);
     invalidateTimelineCache();
     closeExportDialog();
@@ -2248,6 +2315,8 @@
 
     sourceVideo.src = `${data.stream_url}?t=${Date.now()}`;
     sourceVideo.playbackRate = state.playbackRate;
+    applyPreviewAudioSettings();
+    fetchVideoWaveform(data.video_id);
     stagePlaceholder.classList.add("hidden");
     videoStage.classList.add("has-video");
     videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
@@ -2358,6 +2427,7 @@
     state.videoHeight = 0;
     state.videoDurationMs = 0;
     state.pxPerSec = 0;
+    resetVideoEditState(0);
     setDirtyFlag("output", false);
     invalidateTimelineCache();
     closeExportDialog();
@@ -2390,6 +2460,11 @@
           state.videoWidth = data.width || state.videoWidth;
           state.videoHeight = data.height || state.videoHeight;
           state.videoDurationMs = data.duration_ms || state.videoDurationMs;
+          if (state.videoClips.length === 0 && state.videoDurationMs > 0) {
+            state.videoClips = TC.createDefaultClips(state.videoDurationMs);
+            state.selectedVideoClipId = state.videoClips[0] ? state.videoClips[0].id : null;
+          }
+          fetchVideoWaveform(data.video_id);
           invalidateTimelineCache();
           videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
           videoCacheHint.textContent = "源视频已就绪：改选素材文件夹或调坐标可直接重新导出，无需重传";
@@ -2426,6 +2501,12 @@
     if (!state.videoDurationMs && Number.isFinite(sourceVideo.duration)) {
       state.videoDurationMs = Math.round(sourceVideo.duration * 1000);
     }
+    if (state.videoClips.length === 0 && state.videoDurationMs > 0) {
+      state.videoClips = TC.createDefaultClips(state.videoDurationMs);
+      state.selectedVideoClipId = state.videoClips[0] ? state.videoClips[0].id : null;
+    }
+    applyPreviewAudioSettings();
+    updateEditToolbarUi();
     invalidateTimelineCache();
     videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
     playPauseBtn.disabled = false;
@@ -2443,9 +2524,299 @@
     updateOutputSummary();
   });
 
+  // === Non-Destructive Single-Video EDL, Audio Controls & Waveform Helpers (Spec 011) ===
+  function getSourceVideoDurationMs() {
+    if (state.videoDurationMs > 0) return state.videoDurationMs;
+    if (Number.isFinite(sourceVideo.duration) && sourceVideo.duration > 0) {
+      return Math.round(sourceVideo.duration * 1000);
+    }
+    return 0;
+  }
+
+  function getEffectiveOutputDurationMs() {
+    return TC.getOutputDurationMs(state.videoClips, getSourceVideoDurationMs());
+  }
+
+  function getCurrentOutputMs() {
+    const srcMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    if (state.videoClips.length === 0) return Math.max(0, srcMs);
+    return TC.sourceToOutputMs(state.videoClips, srcMs);
+  }
+
+  function seekToOutputMs(outMs) {
+    if (!sourceVideo.src) return;
+    const totalOut = getEffectiveOutputDurationMs();
+    const clampedOut = Math.max(0, Math.min(totalOut, Math.round(Number(outMs) || 0)));
+    if (state.videoClips.length > 0) {
+      const mapped = TC.outputToSourceMs(state.videoClips, clampedOut);
+      if (mapped) {
+        sourceVideo.currentTime = mapped.sourceMs / 1000;
+        return;
+      }
+    }
+    sourceVideo.currentTime = clampedOut / 1000;
+  }
+
+  function hasEffectiveVideoEdits() {
+    return TC.isEditPlanModified(state.videoClips, state.editAudio, getSourceVideoDurationMs());
+  }
+
+  function buildCurrentEditPlanPayload() {
+    if (!hasEffectiveVideoEdits() || state.videoClips.length === 0) return null;
+    return {
+      clips: state.videoClips.map((c) => ({
+        clip_id: c.id,
+        source_start_ms: Math.round(c.sourceStartMs),
+        source_end_ms: Math.round(c.sourceEndMs),
+      })),
+      audio_volume: Number(state.editAudio.volume),
+      audio_muted: Boolean(state.editAudio.muted),
+      fade_in_ms: Math.round(state.editAudio.fadeInMs || 0),
+      fade_out_ms: Math.round(state.editAudio.fadeOutMs || 0),
+      seam_declick_ms: 8,
+    };
+  }
+
+  function closeAudioEditPop() {
+    if (audioEditPop) audioEditPop.classList.add("hidden");
+    if (audioEditMenuBtn) audioEditMenuBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function applyPreviewAudioSettings() {
+    const vol = Number.isFinite(state.editAudio.volume) ? state.editAudio.volume : 1.0;
+    sourceVideo.muted = Boolean(state.editAudio.muted) || vol <= 0;
+    // HTML5 <video>.volume strictly accepts [0.0, 1.0]; clamp >100% boost safely for preview.
+    sourceVideo.volume = Math.max(0, Math.min(1, vol));
+  }
+
+  function syncAudioEditUi() {
+    const pct = Math.round((Number.isFinite(state.editAudio.volume) ? state.editAudio.volume : 1.0) * 100);
+    if (editAudioVolSlider) editAudioVolSlider.value = String(pct);
+    if (editAudioVolVal) editAudioVolVal.textContent = state.editAudio.muted ? "静音" : `${pct}%`;
+    if (editAudioBoostHint) editAudioBoostHint.classList.toggle("hidden", state.editAudio.muted || pct <= 100);
+    if (editAudioMuted) editAudioMuted.checked = Boolean(state.editAudio.muted);
+    if (editFadeInSec) editFadeInSec.value = ((state.editAudio.fadeInMs || 0) / 1000).toFixed(1).replace(/\.0$/, "");
+    if (editFadeOutSec) editFadeOutSec.value = ((state.editAudio.fadeOutMs || 0) / 1000).toFixed(1).replace(/\.0$/, "");
+    const hasAudioFx =
+      state.editAudio.muted ||
+      Math.abs(state.editAudio.volume - 1.0) > 1e-4 ||
+      state.editAudio.fadeInMs > 0 ||
+      state.editAudio.fadeOutMs > 0;
+    if (audioEditMenuBtn) audioEditMenuBtn.classList.toggle("is-active-edit", hasAudioFx);
+    if (audioEditBtnLabel) {
+      audioEditBtnLabel.textContent = state.editAudio.muted ? "静音" : pct !== 100 ? `音量 ${pct}%` : "音频";
+    }
+  }
+
+  function updateEditToolbarUi() {
+    const hasVideo = Boolean(sourceVideo.src && getSourceVideoDurationMs() > 0 && state.videoClips.length > 0);
+    if (splitClipBtn) splitClipBtn.disabled = !hasVideo;
+    if (trimInBtn) trimInBtn.disabled = !hasVideo;
+    if (trimOutBtn) trimOutBtn.disabled = !hasVideo;
+    if (audioEditMenuBtn) audioEditMenuBtn.disabled = !hasVideo;
+    if (deleteClipBtn) deleteClipBtn.disabled = !hasVideo || state.videoClips.length <= 1 || !state.selectedVideoClipId;
+    if (resetEditBtn) resetEditBtn.classList.toggle("hidden", !hasVideo || !hasEffectiveVideoEdits());
+    syncAudioEditUi();
+  }
+
+  function resetVideoEditState(sourceDurationMs) {
+    state.videoClips = sourceDurationMs > 0 ? TC.createDefaultClips(sourceDurationMs) : [];
+    state.selectedVideoClipId = state.videoClips[0] ? state.videoClips[0].id : null;
+    state.editAudio = { volume: 1.0, muted: false, fadeInMs: 0, fadeOutMs: 0 };
+    state.waveformPeaks = [];
+    state.waveformDurationMs = 0;
+    state.waveformVideoId = null;
+    state.isSeekingClipJump = false;
+    if (state.clipJumpTimer) {
+      clearTimeout(state.clipJumpTimer);
+      state.clipJumpTimer = null;
+    }
+    setDirtyFlag("edit", false);
+    closeAudioEditPop();
+    applyPreviewAudioSettings();
+    updateEditToolbarUi();
+  }
+
+  async function fetchVideoWaveform(videoId) {
+    if (!videoId) return;
+    try {
+      const resp = await fetch(`/api/videos/${encodeURIComponent(videoId)}/waveform?bins=1000`);
+      if (!resp.ok) return;
+      const data = await safeReadJson(resp);
+      if (videoId !== state.videoSessionId) return;
+      state.waveformVideoId = videoId;
+      state.waveformPeaks = data && data.has_audio && Array.isArray(data.peaks) ? data.peaks : [];
+      state.waveformDurationMs = Number(data && data.duration_ms) || getSourceVideoDurationMs();
+      scheduleTrackRender();
+    } catch (_err) {}
+  }
+
+  function commitClipEdit(nextClips, { statusMessage = "", selectClipId = null, keepOutMs = null } = {}) {
+    const oldClips = state.videoClips;
+    const prevOutMs = keepOutMs != null ? keepOutMs : getCurrentOutputMs();
+    pushTimelineUndoSnapshot();
+    state.videoClips = nextClips.map((c) => ({ ...c }));
+    if (state.timeline.length > 0) {
+      state.timeline = TC.remapTimelineEventsForEdit(state.timeline, oldClips, state.videoClips);
+      setDirtyFlag("timeline", true);
+    }
+    const stillExists = selectClipId && state.videoClips.some((c) => c.id === selectClipId);
+    state.selectedVideoClipId = stillExists
+      ? selectClipId
+      : state.videoClips[0]
+        ? state.videoClips[0].id
+        : null;
+    invalidateTimelineCache();
+    setDirtyFlag("edit", hasEffectiveVideoEdits());
+    updateEditToolbarUi();
+    seekToOutputMs(Math.min(prevOutMs, getEffectiveOutputDurationMs()));
+    updateTimeUi();
+    renderTimelineTable();
+    updateMissingCheck();
+    updateOverlayVisual(true);
+    updatePlayheadPosition(false);
+    updateOutputSummary();
+    if (statusMessage) statusText.textContent = statusMessage;
+  }
+
+  function splitAtPlayhead() {
+    if (!sourceVideo.src || state.videoClips.length === 0) return;
+    hideError();
+    const outMs = getCurrentOutputMs();
+    const res = TC.splitClipAtOutputMs(state.videoClips, outMs, TC.MIN_VIDEO_CLIP_MS);
+    if (!res.ok) {
+      statusText.textContent = res.reason || "当前位置无法分割。";
+      return;
+    }
+    commitClipEdit(res.clips, {
+      selectClipId: res.rightId,
+      keepOutMs: outMs,
+      statusMessage: `已在 ${formatSec(outMs)}s 处分割视频（当前共 ${res.clips.length} 段，可按 Ctrl+Z 撤销）。`,
+    });
+  }
+
+  function deleteSelectedVideoClip() {
+    if (!sourceVideo.src || state.videoClips.length === 0) return;
+    hideError();
+    const res = TC.deleteClipRipple(state.videoClips, state.selectedVideoClipId);
+    if (!res.ok) {
+      statusText.textContent = res.reason || "至少保留 1 段有效视频。";
+      return;
+    }
+    const nextIdx = Math.min(res.deletedIndex || 0, res.clips.length - 1);
+    const nextSel = res.clips[nextIdx] ? res.clips[nextIdx].id : null;
+    const ranges = TC.getClipOutputRanges(res.clips);
+    const seamOutMs = ranges[nextIdx] ? ranges[nextIdx].outputStartMs : 0;
+    commitClipEdit(res.clips, {
+      selectClipId: nextSel,
+      keepOutMs: seamOutMs,
+      statusMessage: "已删除选中片段，后续画面与贴图已自动波纹前移（可按 Ctrl+Z 撤销）。",
+    });
+  }
+
+  function trimVideoInOut(edge) {
+    if (!sourceVideo.src || state.videoClips.length === 0) return;
+    hideError();
+    const outMs = getCurrentOutputMs();
+    const res = TC.trimToInOutAtOutputMs(state.videoClips, edge, outMs, TC.MIN_VIDEO_CLIP_MS);
+    if (!res.ok) {
+      statusText.textContent = res.reason || "当前位置无法裁剪。";
+      return;
+    }
+    const nextOut = edge === "in" ? 0 : TC.getOutputDurationMs(res.clips);
+    commitClipEdit(res.clips, {
+      selectClipId: res.clips[0] ? res.clips[0].id : null,
+      keepOutMs: nextOut,
+      statusMessage: edge === "in" ? "已裁掉播放头之前的片头（可按 Ctrl+Z 撤销）。" : "已裁掉播放头之后的片尾（可按 Ctrl+Z 撤销）。",
+    });
+  }
+
+  function resetAllVideoEdits() {
+    const srcDur = getSourceVideoDurationMs();
+    if (!srcDur) return;
+    hideError();
+    const fullClips = TC.createDefaultClips(srcDur);
+    pushTimelineUndoSnapshot();
+    const oldClips = state.videoClips;
+    state.videoClips = fullClips;
+    state.selectedVideoClipId = fullClips[0] ? fullClips[0].id : null;
+    state.editAudio = { volume: 1.0, muted: false, fadeInMs: 0, fadeOutMs: 0 };
+    if (state.timeline.length > 0) {
+      state.timeline = TC.remapTimelineEventsForEdit(state.timeline, oldClips, state.videoClips);
+      setDirtyFlag("timeline", true);
+    }
+    invalidateTimelineCache();
+    setDirtyFlag("edit", false);
+    applyPreviewAudioSettings();
+    updateEditToolbarUi();
+    seekToOutputMs(0);
+    updateTimeUi();
+    renderTimelineTable();
+    updateMissingCheck();
+    updateOverlayVisual(true);
+    updatePlayheadPosition(false);
+    updateOutputSummary();
+    statusText.textContent = "已还原为完整源视频与默认音频设置（可按 Ctrl+Z 撤销）。";
+  }
+
+  function enforceEditedPlaybackStep() {
+    if (sourceVideo.paused || sourceVideo.ended || state.isSeekingClipJump || state.videoClips.length === 0) {
+      return;
+    }
+    const clips = state.videoClips;
+    const srcMs = (sourceVideo.currentTime || 0) * 1000;
+    const first = clips[0];
+    if (srcMs < first.sourceStartMs - 20) {
+      triggerClipJumpSeek(first.sourceStartMs);
+      return;
+    }
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i];
+      if (srcMs < c.sourceStartMs) {
+        triggerClipJumpSeek(c.sourceStartMs);
+        return;
+      }
+      if (srcMs <= c.sourceEndMs) {
+        if (srcMs >= c.sourceEndMs - 35) {
+          if (i + 1 < clips.length) {
+            triggerClipJumpSeek(clips[i + 1].sourceStartMs);
+          } else {
+            sourceVideo.pause();
+            sourceVideo.currentTime = c.sourceEndMs / 1000;
+            syncPlayPauseButtonUi(false);
+            updateTimeUi();
+            updatePlayheadPosition(false);
+          }
+        }
+        return;
+      }
+    }
+    const last = clips[clips.length - 1];
+    sourceVideo.pause();
+    sourceVideo.currentTime = last.sourceEndMs / 1000;
+    syncPlayPauseButtonUi(false);
+    updateTimeUi();
+    updatePlayheadPosition(false);
+  }
+
+  function triggerClipJumpSeek(targetSourceMs) {
+    if (state.isSeekingClipJump) return;
+    state.isSeekingClipJump = true;
+    if (state.clipJumpTimer) clearTimeout(state.clipJumpTimer);
+    sourceVideo.currentTime = Math.max(0, targetSourceMs / 1000);
+    state.clipJumpTimer = setTimeout(() => {
+      state.isSeekingClipJump = false;
+      state.clipJumpTimer = null;
+    }, 160);
+  }
+
   function togglePlayPause() {
     if (!sourceVideo.src) return;
     if (sourceVideo.paused) {
+      const outDur = getEffectiveOutputDurationMs();
+      if (state.videoClips.length > 0 && (getCurrentOutputMs() >= outDur - 45 || sourceVideo.ended)) {
+        seekToOutputMs(0);
+      }
       sourceVideo.play().catch(() => {});
     } else {
       sourceVideo.pause();
@@ -2455,7 +2826,7 @@
 
   playPauseBtn.addEventListener("click", togglePlayPause);
   seekBackBtn.addEventListener("click", () => {
-    sourceVideo.currentTime = Math.max(0, sourceVideo.currentTime - 2);
+    seekToOutputMs(Math.max(0, getCurrentOutputMs() - 2000));
     seekBackBtn.blur();
     updateTimeUi();
     updateOverlayVisual();
@@ -2463,8 +2834,8 @@
     updatePlayheadPosition(false);
   });
   seekFwdBtn.addEventListener("click", () => {
-    const dur = sourceVideo.duration || 0;
-    sourceVideo.currentTime = Math.min(dur, sourceVideo.currentTime + 2);
+    const durMs = getEffectiveOutputDurationMs();
+    seekToOutputMs(Math.min(durMs, getCurrentOutputMs() + 2000));
     seekFwdBtn.blur();
     updateTimeUi();
     updateOverlayVisual();
@@ -2489,8 +2860,9 @@
     updateTimeUi();
   });
   seekSlider.addEventListener("input", () => {
-    if (!Number.isFinite(sourceVideo.duration) || sourceVideo.duration <= 0) return;
-    sourceVideo.currentTime = (Number(seekSlider.value) / 1000) * sourceVideo.duration;
+    const durMs = getEffectiveOutputDurationMs();
+    if (durMs <= 0) return;
+    seekToOutputMs((Number(seekSlider.value) / 1000) * durMs);
     updateTimeUi();
     updateOverlayVisual();
     highlightActiveTimelineRow();
@@ -2510,12 +2882,18 @@
     stopPlayheadLoop();
   });
   sourceVideo.addEventListener("seeked", () => {
+    state.isSeekingClipJump = false;
+    if (state.clipJumpTimer) {
+      clearTimeout(state.clipJumpTimer);
+      state.clipJumpTimer = null;
+    }
     updateTimeUi();
     updateOverlayVisual();
     highlightActiveTimelineRow();
     updatePlayheadPosition(false);
   });
   sourceVideo.addEventListener("timeupdate", () => {
+    enforceEditedPlaybackStep();
     if (state.playheadRaf !== null) return;
     updateTimeUi();
     updateOverlayVisual();
@@ -2524,8 +2902,8 @@
   });
 
   function updateTimeUi() {
-    const cur = sourceVideo.currentTime || 0;
-    const dur = Number.isFinite(sourceVideo.duration) ? sourceVideo.duration : state.videoDurationMs / 1000;
+    const cur = getCurrentOutputMs() / 1000;
+    const dur = getEffectiveOutputDurationMs() / 1000;
     const nextText = `${formatClock(cur)} / ${formatClock(dur)}`;
     if (nextText !== state.lastTimeDisplayStr) {
       state.lastTimeDisplayStr = nextText;
@@ -2569,6 +2947,9 @@
     }
     if (tlMorePop && tlMorePop.classList.contains("is-open") && !e.target.closest("#tlMoreMenu")) {
       closeTlMoreMenu();
+    }
+    if (audioEditPop && !audioEditPop.classList.contains("hidden") && !e.target.closest("#audioEditMenu")) {
+      closeAudioEditPop();
     }
     if (state.openMenuId && appMenubar && !appMenubar.contains(e.target)) {
       closeAllMenus();
@@ -2733,7 +3114,7 @@
   }
 
   function updateOverlayVisual(force = false) {
-    const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const curMs = getCurrentOutputMs();
     const active = findActiveTimelineEntry(curMs);
     const activeKey = active ? `${active.entry.id}:${active.entry.code}` : `none:${state.selectedPreviewCode}`;
     if (!force && activeKey === state.lastOverlayActiveKey) return;
@@ -2935,9 +3316,7 @@
   }
 
   function getResolvedTimeline() {
-    const totalDur =
-      state.videoDurationMs ||
-      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const totalDur = getEffectiveOutputDurationMs() || null;
     const durKey = totalDur == null ? -1 : totalDur;
     if (
       state.resolvedCache &&
@@ -2976,7 +3355,7 @@
     pushTimelineUndoSnapshot();
     const rawToken = state.queueCodes[state.queueCursor];
     const code = isClearToken(rawToken) ? "" : rawToken;
-    const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const nowMs = getCurrentOutputMs();
     state.timeline.push({ id: state.nextEntryId++, startMs: nowMs, endMs: null, code, fromQueue: true });
     invalidateTimelineCache();
     setDirtyFlag("timeline", true);
@@ -2994,7 +3373,7 @@
     }
     hideError();
     pushTimelineUndoSnapshot();
-    const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const nowMs = getCurrentOutputMs();
     state.timeline.push({ id: state.nextEntryId++, startMs: nowMs, endMs: null, code: "", fromQueue: false });
     invalidateTimelineCache();
     setDirtyFlag("timeline", true);
@@ -3015,7 +3394,7 @@
     setDirtyFlag("timeline", true);
     if (removed.fromQueue && state.queueCursor > 0) state.queueCursor -= 1;
     if (rewindOnUndo.checked && sourceVideo.src) {
-      sourceVideo.currentTime = Math.max(0, removed.startMs / 1000 - 1.0);
+      seekToOutputMs(Math.max(0, removed.startMs - 1000));
       updateTimeUi();
     }
     updateTapHud();
@@ -3171,7 +3550,7 @@
 
       jumpBtn.addEventListener("click", () => {
         if (sourceVideo.src) {
-          sourceVideo.currentTime = row.startMs / 1000;
+          seekToOutputMs(row.startMs);
           updateTimeUi();
           updateOverlayVisual(true);
           highlightActiveTimelineRow();
@@ -3199,7 +3578,7 @@
   }
 
   function highlightActiveTimelineRow() {
-    const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const curMs = getCurrentOutputMs();
     const active = findActiveTimelineEntry(curMs);
     const activeId = active ? String(active.entry.id) : null;
     for (const tr of timelineBody.querySelectorAll("tr[data-entry-id]")) {
@@ -3216,8 +3595,7 @@
 
   function getTrackTotalDurationMs(resolvedArg = null) {
     const resolved = resolvedArg || getResolvedTimeline();
-    const vidDur =
-      state.videoDurationMs || (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : 0);
+    const vidDur = getEffectiveOutputDurationMs();
     return TC.getTrackTotalDurationMs(resolved, vidDur);
   }
 
@@ -3313,17 +3691,114 @@
 
     renderRuler(totalMs, pps);
 
-    const vidDur =
-      state.videoDurationMs || (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : 0);
+    const srcDur = getSourceVideoDurationMs();
+    const outDur = getEffectiveOutputDurationMs();
     if (tlVideoBar) {
-      if (sourceVideo.src && vidDur > 0) {
+      tlVideoBar.textContent = "";
+      if (sourceVideo.src && outDur > 0 && state.videoClips.length > 0) {
         tlVideoBar.classList.remove("hidden");
-        tlVideoBar.style.width = `${Math.max(4, (vidDur / 1000) * pps).toFixed(2)}px`;
+        const ranges = TC.getClipOutputRanges(state.videoClips);
         const fname = state.sourceFile ? state.sourceFile.name : state.currentVideoName || "源视频";
-        tlVideoBar.textContent = `${fname} (${(vidDur / 1000).toFixed(1)}s)`;
+        const isLightTheme = document.documentElement.getAttribute("data-theme") === "light";
+        const waveFill = isLightTheme ? "rgba(47, 111, 228, 0.34)" : "rgba(61, 139, 255, 0.36)";
+        const vFrag = document.createDocumentFragment();
+        for (const r of ranges) {
+          const leftPx = (r.outputStartMs / 1000) * pps;
+          const widthPx = Math.max(8, (r.durationMs / 1000) * pps);
+          const block = document.createElement("div");
+          block.className = "tl-vclip";
+          if (state.selectedVideoClipId === r.id) block.classList.add("is-selected");
+          block.dataset.clipId = r.id;
+          block.style.left = `${leftPx.toFixed(2)}px`;
+          block.style.width = `${widthPx.toFixed(2)}px`;
+          block.title = `${fname} · 源 ${formatSec(r.sourceStartMs)}s → ${formatSec(r.sourceEndMs)}s（时长 ${formatSec(r.durationMs)}s）`;
+
+          if (state.waveformPeaks.length > 0 && state.waveformDurationMs > 0 && widthPx >= 12) {
+            const canvas = document.createElement("canvas");
+            canvas.className = "tl-vclip-wave";
+            const cw = Math.max(16, Math.min(2048, Math.round(widthPx)));
+            const ch = 28;
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.fillStyle = waveFill;
+              const peaks = state.waveformPeaks;
+              const totalBins = peaks.length;
+              const wfDur = state.waveformDurationMs;
+              const bStart = Math.max(0, Math.floor((r.sourceStartMs / wfDur) * totalBins));
+              const bEnd = Math.min(totalBins, Math.ceil((r.sourceEndMs / wfDur) * totalBins));
+              const span = Math.max(1, bEnd - bStart);
+              const step = Math.max(1, Math.floor(cw / Math.min(cw, span)));
+              for (let x = 0; x < cw; x += step) {
+                const idx0 = bStart + Math.floor((x / cw) * span);
+                const idx1 = Math.min(bEnd, Math.max(idx0 + 1, bStart + Math.ceil(((x + step) / cw) * span)));
+                let pk = 0;
+                for (let k = idx0; k < idx1; k++) {
+                  if (peaks[k] > pk) pk = peaks[k];
+                }
+                const barH = Math.max(1, Math.round(pk * (ch - 4)));
+                ctx.fillRect(x, Math.floor((ch - barH) / 2), Math.max(1, step - 1), barH);
+              }
+            }
+            block.appendChild(canvas);
+          }
+
+          const lbl = document.createElement("span");
+          lbl.className = "tl-vclip-label";
+          lbl.textContent =
+            ranges.length === 1
+              ? `${fname} (${(r.durationMs / 1000).toFixed(1)}s)`
+              : `#${ranges.indexOf(r) + 1} · ${formatSec(r.sourceStartMs)}–${formatSec(r.sourceEndMs)}s`;
+          block.appendChild(lbl);
+
+          const hStart = document.createElement("div");
+          hStart.className = "tl-vclip-handle tl-vclip-handle-start";
+          hStart.dataset.edge = "start";
+          hStart.title = "拖动裁剪片段起点";
+          const hEnd = document.createElement("div");
+          hEnd.className = "tl-vclip-handle tl-vclip-handle-end";
+          hEnd.dataset.edge = "end";
+          hEnd.title = "拖动裁剪片段终点";
+          block.appendChild(hStart);
+          block.appendChild(hEnd);
+
+          block.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            const handle = e.target.closest(".tl-vclip-handle");
+            state.selectedVideoClipId = r.id;
+            updateEditToolbarUi();
+            if (!handle) {
+              for (const el of tlVideoBar.querySelectorAll(".tl-vclip")) {
+                el.classList.toggle("is-selected", el.dataset.clipId === r.id);
+              }
+              seekFromTrackClientX(e.clientX);
+              return;
+            }
+            e.preventDefault();
+            const edge = handle.dataset.edge;
+            const startClips = state.videoClips.map((c) => ({ ...c }));
+            const startTimeline = state.timeline.map((ev) => ({ ...ev }));
+            pushTimelineUndoSnapshot();
+            state.clipTrimDrag = {
+              pointerId: e.pointerId,
+              clipId: r.id,
+              edge,
+              startX: e.clientX,
+              pps,
+              startClips,
+              startTimeline,
+              srcDur,
+            };
+            handle.setPointerCapture(e.pointerId);
+          });
+
+          vFrag.appendChild(block);
+        }
+        tlVideoBar.appendChild(vFrag);
       } else {
         tlVideoBar.classList.add("hidden");
-        tlVideoBar.textContent = "";
       }
     }
 
@@ -3348,7 +3823,7 @@
       frag.appendChild(gapEl);
     }
 
-    const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const curMs = getCurrentOutputMs();
     const active = findActiveTimelineEntry(curMs);
     const activeId = active ? String(active.entry.id) : null;
     state.activeClipId = activeId;
@@ -3411,7 +3886,7 @@
       clipEl.addEventListener("click", (e) => {
         e.stopPropagation();
         if (sourceVideo.src) {
-          sourceVideo.currentTime = ev.startMs / 1000;
+          seekToOutputMs(ev.startMs);
           updateTimeUi();
           updateOverlayVisual(true);
           updatePlayheadPosition(false);
@@ -3456,7 +3931,7 @@
     }
     tlPlayhead.classList.remove("hidden");
     const pps = state.trackLayout.pps || getEffectivePxPerSec(getTrackTotalDurationMs());
-    const curSec = sourceVideo.currentTime || 0;
+    const curSec = getCurrentOutputMs() / 1000;
     const xPx = Math.max(0, curSec * pps);
     tlPlayhead.style.transform = `translateX(${xPx.toFixed(2)}px)`;
 
@@ -3491,6 +3966,7 @@
         state.playheadRaf = null;
         return;
       }
+      enforceEditedPlaybackStep();
       updateTimeUi();
       updatePlayheadPosition(true);
       updateOverlayVisual(false);
@@ -3509,12 +3985,12 @@
 
   function seekFromTrackClientX(clientX) {
     if (!tlContent || !sourceVideo.src) return;
-    const dur = Number.isFinite(sourceVideo.duration) ? sourceVideo.duration : state.videoDurationMs / 1000;
-    if (!dur || dur <= 0) return;
+    const durMs = getEffectiveOutputDurationMs();
+    if (!durMs || durMs <= 0) return;
     const rect = tlContent.getBoundingClientRect();
     const xPx = Math.max(0, clientX - rect.left);
     const pps = state.trackLayout.pps || getEffectivePxPerSec(getTrackTotalDurationMs());
-    sourceVideo.currentTime = Math.max(0, Math.min(dur, xPx / pps));
+    seekToOutputMs(Math.max(0, Math.min(durMs, (xPx / pps) * 1000)));
     updateTimeUi();
     updateOverlayVisual();
     highlightActiveTimelineRow();
@@ -3523,7 +3999,7 @@
 
   if (tlContent) {
     tlContent.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.target.closest(".tl-clip")) return;
+      if (e.button !== 0 || e.target.closest(".tl-clip, .tl-vclip")) return;
       if (!sourceVideo.src) return;
       e.preventDefault();
       state.rulerScrubPointerId = e.pointerId;
@@ -3767,6 +4243,7 @@
       closeAllMenus();
       closeSpeedMenu();
       closeTlMoreMenu();
+      closeAudioEditPop();
       return;
     }
 
@@ -3866,6 +4343,22 @@
         if (active && active.tagName === "BUTTON") active.blur();
         if (e.repeat) return;
         togglePlayPause();
+      } else if (!mod && !e.altKey && e.code === "KeyS" && sourceVideo.src) {
+        e.preventDefault();
+        if (e.repeat) return;
+        splitAtPlayhead();
+      } else if (!mod && !e.altKey && e.code === "KeyI" && sourceVideo.src) {
+        e.preventDefault();
+        if (e.repeat) return;
+        trimVideoInOut("in");
+      } else if (!mod && !e.altKey && e.code === "KeyO" && sourceVideo.src) {
+        e.preventDefault();
+        if (e.repeat) return;
+        trimVideoInOut("out");
+      } else if (!mod && !e.altKey && e.code === "Delete" && sourceVideo.src && state.videoClips.length > 1) {
+        e.preventDefault();
+        if (e.repeat) return;
+        deleteSelectedVideoClip();
       }
       return;
     }
@@ -4023,7 +4516,7 @@
 
   addManualRowBtn.addEventListener("click", () => {
     pushTimelineUndoSnapshot();
-    const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
+    const curMs = getCurrentOutputMs();
     state.timeline.push({ id: state.nextEntryId++, startMs: curMs, endMs: null, code: "", fromQueue: false });
     invalidateTimelineCache();
     setDirtyFlag("timeline", true);
@@ -4235,6 +4728,10 @@
       if (Number.isFinite(parsedMin) && parsedMin > 0) {
         payload.min_note_ms = parsedMin;
       }
+    }
+    const editPlan = buildCurrentEditPlanPayload();
+    if (editPlan) {
+      payload.edit_plan = editPlan;
     }
     return payload;
   }
@@ -4490,6 +4987,7 @@
         clearPolling();
         state.isRendering = false;
         state.lastCompletedJobId = jobId;
+        setDirtyFlag("edit", false);
         setDirtyFlag("output", true);
         syncDirtyStateToDesktop();
         updateRenderButtonLabel();
@@ -4530,8 +5028,8 @@
       showError("请先通过「文件 → 打开源视频」或拖放选择一个源视频。");
       return;
     }
-    if (state.timeline.length === 0) {
-      showError("还没有时间轴内容：请先导入 .srt / .lrc 文件，或切到「手动打轴」记录时间点。");
+    if (state.timeline.length === 0 && !hasEffectiveVideoEdits()) {
+      showError("还没有时间轴或剪辑内容：请先导入/识别时间轴，或裁剪/调整视频音频后再导出。");
       return;
     }
 
@@ -4565,7 +5063,11 @@
       } else {
         fd.append("video", state.sourceFile);
       }
-      fd.append("srt_text", serializeTimelineForBackend());
+      fd.append("srt_text", state.timeline.length > 0 ? serializeTimelineForBackend() : "");
+      const editPlan = buildCurrentEditPlanPayload();
+      if (editPlan) {
+        fd.append("edit_plan", JSON.stringify(editPlan));
+      }
 
       if (state.desktopFolderId) {
         fd.append("asset_folder_id", state.desktopFolderId);
@@ -4658,6 +5160,111 @@
       triggerStartRender();
     });
   }
+
+  // === Edit Toolbar & Audio Popover Event Wiring (Spec 011) ===
+  if (splitClipBtn) {
+    splitClipBtn.addEventListener("click", () => {
+      splitClipBtn.blur();
+      splitAtPlayhead();
+    });
+  }
+  if (deleteClipBtn) {
+    deleteClipBtn.addEventListener("click", () => {
+      deleteClipBtn.blur();
+      deleteSelectedVideoClip();
+    });
+  }
+  if (trimInBtn) {
+    trimInBtn.addEventListener("click", () => {
+      trimInBtn.blur();
+      trimVideoInOut("in");
+    });
+  }
+  if (trimOutBtn) {
+    trimOutBtn.addEventListener("click", () => {
+      trimOutBtn.blur();
+      trimVideoInOut("out");
+    });
+  }
+  if (resetEditBtn) {
+    resetEditBtn.addEventListener("click", () => {
+      resetEditBtn.blur();
+      resetAllVideoEdits();
+    });
+  }
+  if (audioEditMenuBtn) {
+    audioEditMenuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = audioEditPop ? audioEditPop.classList.contains("hidden") : false;
+      closeSpeedMenu();
+      closeTlMoreMenu();
+      if (audioEditPop) audioEditPop.classList.toggle("hidden", !willOpen);
+      audioEditMenuBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      audioEditMenuBtn.blur();
+    });
+  }
+  if (editAudioVolSlider) {
+    editAudioVolSlider.addEventListener("pointerdown", () => pushTimelineUndoSnapshot());
+    editAudioVolSlider.addEventListener("input", () => {
+      const pct = Math.max(0, Math.min(200, parseInt(editAudioVolSlider.value, 10) || 0));
+      state.editAudio.volume = pct / 100;
+      if (pct > 0 && state.editAudio.muted) state.editAudio.muted = false;
+      applyPreviewAudioSettings();
+      setDirtyFlag("edit", hasEffectiveVideoEdits());
+      updateEditToolbarUi();
+    });
+  }
+  if (editAudioMuted) {
+    editAudioMuted.addEventListener("change", () => {
+      pushTimelineUndoSnapshot();
+      state.editAudio.muted = Boolean(editAudioMuted.checked);
+      applyPreviewAudioSettings();
+      setDirtyFlag("edit", hasEffectiveVideoEdits());
+      updateEditToolbarUi();
+    });
+  }
+  const handleFadeInput = (field, inputEl) => {
+    if (!inputEl) return;
+    inputEl.addEventListener("change", () => {
+      pushTimelineUndoSnapshot();
+      const sec = Math.max(0, Math.min(3, parseFloat(inputEl.value) || 0));
+      state.editAudio[field] = Math.round(sec * 1000);
+      setDirtyFlag("edit", hasEffectiveVideoEdits());
+      updateEditToolbarUi();
+    });
+  };
+  handleFadeInput("fadeInMs", editFadeInSec);
+  handleFadeInput("fadeOutMs", editFadeOutSec);
+
+  window.addEventListener("pointermove", (e) => {
+    if (!state.clipTrimDrag || e.pointerId !== state.clipTrimDrag.pointerId) return;
+    const d = state.clipTrimDrag;
+    const deltaMs = Math.round(((e.clientX - d.startX) / Math.max(1, d.pps)) * 1000);
+    const res = TC.trimClipEdge(d.startClips, d.clipId, d.edge, deltaMs, d.srcDur, TC.MIN_VIDEO_CLIP_MS);
+    if (!res.ok) return;
+    state.videoClips = res.clips;
+    if (d.startTimeline.length > 0) {
+      state.timeline = TC.remapTimelineEventsForEdit(d.startTimeline, d.startClips, state.videoClips);
+    }
+    invalidateTimelineCache();
+    setDirtyFlag("edit", hasEffectiveVideoEdits());
+    updateEditToolbarUi();
+    updateTimeUi();
+    scheduleTrackRender();
+    updateOverlayVisual(true);
+  });
+  const endClipTrimDrag = (e) => {
+    if (!state.clipTrimDrag || e.pointerId !== state.clipTrimDrag.pointerId) return;
+    const d = state.clipTrimDrag;
+    state.clipTrimDrag = null;
+    if (d.startTimeline.length > 0) setDirtyFlag("timeline", true);
+    renderTimelineTable();
+    updateMissingCheck();
+    updateOutputSummary();
+    statusText.textContent = "已调整视频片段裁剪边界（可按 Ctrl+Z 撤销）。";
+  };
+  window.addEventListener("pointerup", endClipTrimDrag);
+  window.addEventListener("pointercancel", endClipTrimDrag);
 
   if (openResultBtn) {
     openResultBtn.addEventListener("click", () => {
