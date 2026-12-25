@@ -7,341 +7,351 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="studio-app">
-    <!-- 顶部工作室导航栏 -->
+  <div id="studioApp" class="studio-app">
+    <!-- ===== 顶栏：品牌 · 源视频信息 · 环境 · 主操作 ===== -->
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="4" width="20" height="16" rx="3"></rect>
-            <path d="M10 9l5 3-5 3V9z" fill="currentColor" stroke="none"></path>
-            <rect x="14.5" y="6.2" width="4.5" height="3.2" rx="0.8" fill="currentColor" opacity="0.5" stroke="none"></rect>
+      <div class="brand" title="单键空格打轴 · 监视器拖拽排版 · 素材包一键换肤 · 静图与循环 GIF 透明合成">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+            <path d="M10 9.5l4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"></path>
           </svg>
-        </div>
-        <div class="brand-text">
-          <h1>通用视频素材贴图合成工具</h1>
-          <p class="subtitle">单键空格打轴 · 监视器拖拽排版 · 素材包一键换肤 · 静图与循环 GIF 透明合成</p>
-        </div>
+        </span>
+        <h1>通用视频素材贴图合成工具</h1>
       </div>
-
-      <div class="topbar-right">
-        <div id="healthBadge" class="badge badge-pending">正在检查本地环境…</div>
-        <button id="themeToggleBtn" type="button" class="btn-icon-pill" title="切换深色 / 浅色界面">
-          <span id="themeToggleText">浅色</span>
-        </button>
-        <button id="shutdownBtn" type="button" class="btn-ghost btn-sm btn-danger-text hidden" title="关闭后台本地服务并退出程序">
-          退出本地服务
-        </button>
-      </div>
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <span id="videoMetaBadge" class="meta-badge">未加载视频</span>
+      <div class="topbar-spacer"></div>
+      <div id="healthBadge" class="badge badge-pending">检查环境…</div>
+      <label class="btn btn-sm file-btn" title="选择源视频（也可以直接把视频拖进画面）">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+          <path d="M10 9.5l4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"></path>
+        </svg>
+        <span>打开视频</span>
+        <input id="videoInput" type="file" accept="video/*" />
+      </label>
+      <button id="themeToggleBtn" type="button" class="btn btn-quiet btn-sm" title="切换深色 / 浅色界面">
+        <span id="themeToggleText">浅色</span>
+      </button>
+      <button id="shutdownBtn" type="button" class="btn btn-quiet btn-sm btn-danger-text hidden" title="关闭后台本地服务并退出程序">
+        退出本地服务
+      </button>
+      <button id="renderBtn" type="button" class="btn btn-primary btn-cta">开始合成视频</button>
     </header>
 
-    <!-- 双栏专业剪辑工作区 -->
-    <main class="workspace">
-      <!-- 左侧：画面监视器 + 变换属性 + 导出渲染 -->
-      <div class="col-left">
-        <section class="panel monitor-panel">
-          <div class="panel-head">
-            <div class="panel-title-group">
-              <span class="panel-dot"></span>
-              <h2>画面监视器与可视化排版</h2>
-              <span id="videoMetaBadge" class="pill pill-muted">未加载视频</span>
-            </div>
-            <div class="panel-head-actions">
-              <label class="file-btn">
-                <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M10 13V4"></path>
-                  <path d="M6.5 7.5L10 4l3.5 3.5"></path>
-                  <path d="M4 15.5h12"></path>
-                </svg>
-                <span>选择源视频</span>
-                <input id="videoInput" type="file" accept="video/*" />
-              </label>
-            </div>
+    <!-- ===== 左：素材库 + 时间轴来源 ===== -->
+    <aside class="panel panel-left">
+      <section class="pane pane-assets">
+        <div class="pane-head">
+          <h2>素材库</h2>
+          <div class="seg-tabs" id="assetSourceTabs">
+            <button type="button" class="seg-btn active" data-source="pack">素材包</button>
+            <button type="button" class="seg-btn" data-source="upload">临时图片</button>
           </div>
+        </div>
 
-          <!-- 16:9 监视器舞台（支持拖入视频文件 + 1:1 真实像素拖拽缩放） -->
-          <div id="videoStage" class="video-stage">
-            <video id="sourceVideo" playsinline preload="metadata"></video>
-            <div id="stagePlaceholder" class="stage-placeholder">
-              <div class="drop-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="5" width="18" height="14" rx="2.5"></rect>
-                  <polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"></polygon>
-                </svg>
-              </div>
-              <div class="drop-title">点击右上角选择视频，或直接拖入 MP4 / MOV 文件</div>
-              <div id="videoCacheHint" class="drop-sub">选好即可实时预览，换素材包或调坐标免重传</div>
-            </div>
-
-            <div id="overlayViewport" class="overlay-viewport hidden">
-              <div id="stickerBox" class="sticker-box" title="拖动调整位置，拉右下角手柄等比缩放">
-                <img id="stickerPreviewImg" class="sticker-preview-img hidden" alt="贴图预览" draggable="false" />
-                <div id="stickerFallbackLabel" class="sticker-fallback">贴图定位框</div>
-                <div id="stickerHud" class="sticker-hud">X:40 Y:40</div>
-                <div id="resizeHandle" class="resize-handle" title="拖动调整大小"></div>
-              </div>
-            </div>
+        <div id="packPanel" class="pack-panel">
+          <div class="pack-bar">
+            <select id="packSelect" aria-label="选择素材包"></select>
+            <button id="refreshPacksBtn" type="button" class="btn btn-quiet btn-icon" title="刷新素材包">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"></path>
+                <path d="M4 4v4h4"></path>
+                <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"></path>
+                <path d="M20 20v-4h-4"></path>
+              </svg>
+            </button>
+            <button id="openPacksDirBtn" type="button" class="btn btn-quiet btn-icon" title="在资源管理器中打开 packs 文件夹">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"></path>
+              </svg>
+            </button>
+            <button id="toggleNewPackBtn" type="button" class="btn btn-quiet btn-icon" title="新建素材包">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14"></path>
+              </svg>
+            </button>
           </div>
+          <p id="packsDirHint" class="path-hint">素材包目录加载中…</p>
 
-          <!-- 自定义播控条（避免原生 video 控件抢占空格键打轴） -->
-          <div class="transport-dock">
-            <div class="transport-bar">
-              <button id="playPauseBtn" type="button" class="btn-play" disabled>播放</button>
-              <button id="seekBackBtn" type="button" class="btn-ghost btn-xs" disabled>-2s</button>
-              <button id="seekFwdBtn" type="button" class="btn-ghost btn-xs" disabled>+2s</button>
-              <input id="seekSlider" type="range" min="0" max="1000" value="0" step="1" disabled />
-              <span id="timeDisplay" class="time-display">00:00.00 / 00:00.00</span>
+          <div id="newPackBox" class="sub-box hidden">
+            <div class="field">
+              <label for="newPackName">新素材包名称（文件夹名）</label>
+              <input id="newPackName" type="text" placeholder="例如：霓虹配色包" />
             </div>
-
-            <div class="speed-row">
-              <span class="mini-label">倍速</span>
-              <div id="speedGroup" class="chip-group">
-                <button type="button" class="chip" data-rate="0.5">0.5x</button>
-                <button type="button" class="chip" data-rate="0.75">0.75x</button>
-                <button type="button" class="chip active" data-rate="1">1.0x</button>
-                <button type="button" class="chip" data-rate="1.25">1.25x</button>
-                <button type="button" class="chip" data-rate="1.5">1.5x</button>
-                <button type="button" class="chip" data-rate="2">2.0x</button>
-              </div>
-              <span id="activePreviewTag" class="preview-pill">当前预览：无贴图</span>
-            </div>
-          </div>
-        </section>
-
-        <!-- 紧凑变换属性栏（与监视器拖拽双向联动） -->
-        <section class="panel inspector-panel">
-          <div class="panel-head compact-head">
-            <div class="panel-title-group">
-              <h2>贴图位置与缩放</h2>
-              <span class="tag-subtle">左上角对齐</span>
+            <div class="field">
+              <label for="newPackFiles">选择该包里的全部图片 / GIF</label>
+              <input id="newPackFiles" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" multiple />
             </div>
             <div class="inline-actions">
-              <span id="normCoordHint" class="hint">像素原点在视频左上角</span>
-              <button id="resetPosBtn" type="button" class="btn-ghost btn-xs">复位坐标</button>
+              <button id="createPackBtn" type="button" class="btn btn-sm">保存为素材包</button>
+              <button id="cancelNewPackBtn" type="button" class="btn btn-quiet btn-sm">取消</button>
             </div>
-          </div>
-          <div class="layout-grid">
-            <div class="field">
-              <label for="xInput">横坐标 X <span class="unit">px</span></label>
-              <input id="xInput" type="number" value="40" />
-            </div>
-            <div class="field">
-              <label for="yInput">纵坐标 Y <span class="unit">px</span></label>
-              <input id="yInput" type="number" value="40" />
-            </div>
-            <div class="field">
-              <label for="scaleMode">缩放方式</label>
-              <select id="scaleMode">
-                <option value="ratio" selected>按比例缩放</option>
-                <option value="width">指定目标宽度</option>
-                <option value="height">指定目标高度</option>
-                <option value="box">等比装入目标框</option>
-              </select>
-            </div>
-            <div class="field" id="ratioGroup">
-              <label for="scaleRatio">缩放比例 <span class="unit">×</span></label>
-              <input id="scaleRatio" type="number" step="0.05" min="0.05" value="1.0" />
-            </div>
-            <div class="field hidden" id="widthGroup">
-              <label for="targetWidth">目标宽度 <span class="unit">px</span></label>
-              <input id="targetWidth" type="number" min="1" value="220" />
-            </div>
-            <div class="field hidden" id="heightGroup">
-              <label for="targetHeight">目标高度 <span class="unit">px</span></label>
-              <input id="targetHeight" type="number" min="1" value="220" />
-            </div>
-          </div>
-        </section>
-
-        <!-- 合成导出与成品预览 -->
-        <section class="panel export-panel" id="resultSection">
-          <div class="panel-head compact-head">
-            <div class="panel-title-group">
-              <h2>合成导出</h2>
-              <p id="statusText" class="status-inline">准备好视频、素材和时间轴后点击右侧导出。</p>
-            </div>
-            <button id="renderBtn" type="button" class="btn-primary btn-export">开始合成视频</button>
           </div>
 
-          <div id="progressWrap" class="progress-wrap hidden">
-            <div class="progress-track">
-              <div id="progressBar" class="progress-bar" style="width: 0%;"></div>
+          <div id="packCodesBox" class="asset-grid"></div>
+        </div>
+
+        <div id="uploadAssetPanel" class="hidden">
+          <div class="field">
+            <label for="assetsInput">一次多选 PNG / JPG / WebP / GIF</label>
+            <input id="assetsInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" multiple />
+            <small id="assetsSummary" class="hint">按文件名（不含后缀）自动匹配编码。</small>
+          </div>
+        </div>
+
+        <div id="missingCheckBar" class="check-bar hidden"></div>
+      </section>
+
+      <section class="pane pane-source">
+        <div class="pane-head">
+          <h2>时间轴来源</h2>
+          <div class="seg-tabs" id="timelineModeTabs">
+            <button type="button" class="seg-btn active" data-mode="tap">空格打轴</button>
+            <button type="button" class="seg-btn" data-mode="file">导入文件</button>
+          </div>
+        </div>
+
+        <div id="tapPanel">
+          <div class="field">
+            <div class="label-row">
+              <label for="codeQueueInput">有序编码清单</label>
+              <label class="link-btn">
+                导入 .txt
+                <input id="queueFileInput" type="file" accept=".txt,.csv,text/plain" class="hidden" />
+              </label>
             </div>
-            <span id="progressPct" class="progress-pct">0%</span>
+            <textarea id="codeQueueInput" rows="3" placeholder="A1, PULSE, -, B2, PULSE"></textarea>
+          </div>
+          <p class="hint">按出现顺序填写，换行 / 空格 / 逗号隔开；写 - 或「空」表示清屏留白。填好后播放视频，在下方时间轴敲空格打拍。</p>
+        </div>
+
+        <div id="filePanel" class="hidden">
+          <div class="field">
+            <label for="srtFileInput">已有时间轴（.srt 双时间戳 / .lrc / .txt 单时间戳）</label>
+            <input id="srtFileInput" type="file" accept=".srt,.lrc,.txt,text/plain" />
+            <small id="importedFileHint" class="hint">选中后自动解析并载入下方时间轴，预览、缺图检查与最终合成始终一致。</small>
+          </div>
+          <div class="inline-actions">
+            <button id="importFileToTableBtn" type="button" class="btn btn-sm">重新载入当前文件</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ===== 中：画面监视器 ===== -->
+    <main class="panel panel-viewer">
+      <div class="viewer-frame">
+        <div id="videoStage" class="video-stage">
+          <video id="sourceVideo" playsinline preload="metadata"></video>
+
+          <div id="stagePlaceholder" class="stage-placeholder">
+            <div class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+                <path d="M10 9.5l4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"></path>
+              </svg>
+            </div>
+            <div class="drop-title">把视频拖到这里，或点击选择</div>
+            <label for="videoInput" class="btn btn-sm stage-pick">选择源视频</label>
           </div>
 
-          <div id="errorBox" class="alert alert-error hidden"></div>
-          <div id="warningBox" class="alert alert-warn hidden"></div>
-
-          <div id="previewBox" class="preview hidden">
-            <video id="previewVideo" controls playsinline></video>
-            <div class="actions">
-              <button id="saveOutputBtn" type="button" class="btn-primary">保存 / 下载成品 MP4</button>
-              <a id="downloadLink" class="hidden" href="#" download></a>
+          <div id="overlayViewport" class="overlay-viewport hidden">
+            <div id="stickerBox" class="sticker-box" title="拖动调整位置，拉右下角手柄调整大小">
+              <img id="stickerPreviewImg" class="sticker-preview-img hidden" alt="贴图预览" draggable="false" />
+              <div id="stickerFallbackLabel" class="sticker-fallback">贴图定位框</div>
+              <div id="stickerHud" class="sticker-hud">X:40 Y:40</div>
+              <div id="resizeHandle" class="resize-handle" title="拖动调整大小"></div>
             </div>
           </div>
-        </section>
+
+          <span id="activePreviewTag" class="stage-tag">当前预览：无贴图</span>
+          <div id="nextBeatOverlay" class="next-beat hidden">
+            <span>下一拍</span><strong id="nextBeatCode">—</strong><kbd>Space</kbd>
+          </div>
+        </div>
       </div>
 
-      <!-- 右侧：可视化贴图素材库 + 节奏打轴与时间表 -->
-      <div class="col-right">
-        <section class="panel assets-panel">
-          <div class="panel-head compact-head">
-            <h2>贴图素材库</h2>
-            <div class="seg-tabs" id="assetSourceTabs">
-              <button type="button" class="seg-btn active" data-source="pack">本地素材包</button>
-              <button type="button" class="seg-btn" data-source="upload">临时多选图</button>
-            </div>
+      <div class="transport-bar">
+        <button id="playPauseBtn" type="button" class="btn btn-sm btn-play" disabled>播放</button>
+        <button id="seekBackBtn" type="button" class="btn btn-quiet btn-sm" disabled title="后退 2 秒">-2s</button>
+        <button id="seekFwdBtn" type="button" class="btn btn-quiet btn-sm" disabled title="前进 2 秒">+2s</button>
+        <input id="seekSlider" type="range" min="0" max="1000" value="0" step="1" disabled aria-label="播放进度" />
+        <span id="timeDisplay" class="time-display">00:00.00 / 00:00.00</span>
+        <div class="speed-menu">
+          <button id="speedMenuBtn" type="button" class="btn btn-quiet btn-sm" title="播放倍速">
+            <span id="speedMenuLabel">1.0x</span><span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="speedGroup" class="speed-pop hidden" role="menu">
+            <button type="button" class="chip" data-rate="0.5">0.5x</button>
+            <button type="button" class="chip" data-rate="0.75">0.75x</button>
+            <button type="button" class="chip active" data-rate="1">1.0x</button>
+            <button type="button" class="chip" data-rate="1.25">1.25x</button>
+            <button type="button" class="chip" data-rate="1.5">1.5x</button>
+            <button type="button" class="chip" data-rate="2">2.0x</button>
           </div>
-
-          <!-- 模式 A：本地素材包文件夹 -->
-          <div id="packPanel">
-            <div class="pack-bar">
-              <select id="packSelect"></select>
-              <button id="refreshPacksBtn" type="button" class="btn-ghost btn-sm" title="重新扫描素材包目录">刷新</button>
-              <button id="openPacksDirBtn" type="button" class="btn-ghost btn-sm" title="在资源管理器打开 packs 文件夹">打开目录</button>
-              <button id="toggleNewPackBtn" type="button" class="btn-secondary btn-sm">+ 新建包</button>
-            </div>
-            <p id="packsDirHint" class="path-hint" title="">素材包目录加载中…</p>
-
-            <!-- 网页内新建/导入素材包面板 -->
-            <div id="newPackBox" class="sub-box hidden">
-              <div class="field">
-                <label for="newPackName">新素材包名称（文件夹名）</label>
-                <input id="newPackName" type="text" placeholder="例如：霓虹配色包" />
-              </div>
-              <div class="field">
-                <label for="newPackFiles">选择该包里的全部图片 / GIF</label>
-                <input id="newPackFiles" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" multiple />
-              </div>
-              <div class="inline-actions">
-                <button id="createPackBtn" type="button" class="btn-primary btn-sm">保存为素材包</button>
-                <button id="cancelNewPackBtn" type="button" class="btn-ghost btn-sm">取消</button>
-              </div>
-            </div>
-
-            <!-- 透明棋盘格缩略图墙 -->
-            <div id="packCodesBox" class="asset-grid"></div>
-          </div>
-
-          <!-- 模式 B：临时多选上传 -->
-          <div id="uploadAssetPanel" class="hidden">
-            <div class="field">
-              <label for="assetsInput">一次多选 PNG / JPG / WebP / GIF</label>
-              <input id="assetsInput" type="file" accept=".png,.jpg,.jpeg,.webp,.gif" multiple />
-              <small id="assetsSummary" class="hint">按文件名（不含后缀）自动匹配编码。</small>
-            </div>
-          </div>
-
-          <div id="missingCheckBar" class="check-bar hidden"></div>
-        </section>
-
-        <!-- 时间轴工作台：单键空格打轴 / 导入文件 -->
-        <section class="panel timeline-panel">
-          <div class="panel-head compact-head">
-            <h2>时间轴工作台</h2>
-            <div class="seg-tabs" id="timelineModeTabs">
-              <button type="button" class="seg-btn active" data-mode="tap">空格打轴</button>
-              <button type="button" class="seg-btn" data-mode="file">导入文件</button>
-            </div>
-          </div>
-
-          <!-- 模式 A：单键空格打轴 -->
-          <div id="tapPanel">
-            <div class="field">
-              <div class="label-row">
-                <label for="codeQueueInput">有序编码清单（换行 / 空格 / 逗号隔开）</label>
-                <label class="link-btn">
-                  导入 .txt
-                  <input id="queueFileInput" type="file" accept=".txt,.csv,text/plain" class="hidden" />
-                </label>
-              </div>
-              <textarea id="codeQueueInput" rows="2" placeholder="例如：A1, PULSE, -, B2, PULSE（写 - 或 空 自动清屏留白）"></textarea>
-            </div>
-
-            <!-- 节拍提词牌 -->
-            <div class="tap-hud">
-              <div class="tap-slot">
-                <span class="tap-slot-label">上一拍</span>
-                <span id="prevCodeDisplay" class="tap-code muted">—</span>
-              </div>
-              <div class="tap-slot tap-slot-current">
-                <span class="tap-slot-label">当前待打 <kbd>Space</kbd></span>
-                <span id="currCodeDisplay" class="tap-code">—</span>
-              </div>
-              <div class="tap-slot">
-                <span class="tap-slot-label">下一拍</span>
-                <span id="nextCodeDisplay" class="tap-code muted">—</span>
-              </div>
-            </div>
-
-            <div class="tap-controls">
-              <button id="stampNextBtn" type="button" class="btn-primary tap-main-btn">
-                打下一拍 <kbd>Space</kbd>
-              </button>
-              <button id="stampClearBtn" type="button" class="btn-secondary btn-sm" title="插入清屏留白，不消耗清单中的下一个编码">
-                清屏 <kbd>C</kbd>
-              </button>
-              <button id="undoStampBtn" type="button" class="btn-ghost btn-sm" title="撤回最后一条打轴记录">
-                撤回 <kbd>⌫</kbd>
-              </button>
-            </div>
-
-            <div class="tap-meta-row">
-              <span id="queueProgressText" class="hint">清单进度：0 / 0</span>
-              <label class="checkbox-label">
-                <input id="rewindOnUndo" type="checkbox" checked />
-                撤回自动回退 1 秒
-              </label>
-              <button id="resetQueuePtrBtn" type="button" class="link-btn">重置进度</button>
-            </div>
-          </div>
-
-          <!-- 模式 B：直接上传已有 .srt / .lrc 文件（选中后自动解析进下方表格，DEC-1） -->
-          <div id="filePanel" class="hidden">
-            <div class="field">
-              <label for="srtFileInput">上传已有时间轴（.srt 双时间戳 / .lrc / .txt 单时间戳）</label>
-              <input id="srtFileInput" type="file" accept=".srt,.lrc,.txt,text/plain" />
-              <small id="importedFileHint" class="hint">选中文件后将自动解析并载入下方时间表，预览、缺图检查与最终合成始终保持一致。</small>
-            </div>
-            <div class="inline-actions">
-              <button id="importFileToTableBtn" type="button" class="btn-secondary btn-sm">重新载入当前文件</button>
-            </div>
-          </div>
-
-          <!-- 共用可编辑时间表 -->
-          <div class="table-section">
-            <div class="label-row">
-              <strong class="table-title">时间表 <span class="count-badge" id="timelineCount">0</span></strong>
-              <div class="inline-actions">
-                <button id="addManualRowBtn" type="button" class="btn-ghost btn-xs">+ 加一行</button>
-                <button id="exportLrcBtn" type="button" class="btn-ghost btn-xs">导出 .lrc</button>
-                <button id="exportSrtBtn" type="button" class="btn-ghost btn-xs">导出 .srt</button>
-                <button id="clearTimelineBtn" type="button" class="btn-ghost btn-xs btn-danger-text">清空</button>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table class="timeline-table">
-                <thead>
-                  <tr>
-                    <th style="width: 30px;">#</th>
-                    <th style="width: 80px;">开始(秒)</th>
-                    <th style="width: 114px;">结束(秒)</th>
-                    <th>编码（留空=清屏）</th>
-                    <th style="width: 66px;">操作</th>
-                  </tr>
-                </thead>
-                <tbody id="timelineBody">
-                  <tr>
-                    <td colspan="5" class="empty-row">还没有时间点：填好编码清单后播放视频敲空格，或导入已有文件。</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+        </div>
       </div>
     </main>
+
+    <!-- ===== 右：属性 + 输出 ===== -->
+    <aside class="panel panel-right">
+      <section class="pane">
+        <div class="pane-head">
+          <h2>贴图位置与缩放</h2>
+          <button id="resetPosBtn" type="button" class="btn btn-quiet btn-xs" title="回到 X=40, Y=40">复位坐标</button>
+        </div>
+        <div class="layout-grid">
+          <div class="field">
+            <label for="xInput">X <span class="unit">px</span></label>
+            <input id="xInput" type="number" value="40" />
+          </div>
+          <div class="field">
+            <label for="yInput">Y <span class="unit">px</span></label>
+            <input id="yInput" type="number" value="40" />
+          </div>
+          <div class="field span-2">
+            <label for="scaleMode">缩放方式</label>
+            <select id="scaleMode">
+              <option value="ratio" selected>按比例缩放</option>
+              <option value="width">指定目标宽度</option>
+              <option value="height">指定目标高度</option>
+              <option value="box">等比装入目标框</option>
+            </select>
+          </div>
+          <div class="field" id="ratioGroup">
+            <label for="scaleRatio">比例 <span class="unit">×</span></label>
+            <input id="scaleRatio" type="number" step="0.05" min="0.05" value="1.0" />
+          </div>
+          <div class="field hidden" id="widthGroup">
+            <label for="targetWidth">宽度 <span class="unit">px</span></label>
+            <input id="targetWidth" type="number" min="1" value="220" />
+          </div>
+          <div class="field hidden" id="heightGroup">
+            <label for="targetHeight">高度 <span class="unit">px</span></label>
+            <input id="targetHeight" type="number" min="1" value="220" />
+          </div>
+        </div>
+        <p id="normCoordHint" class="hint">原点在视频左上角，贴图以左上角对齐</p>
+      </section>
+
+      <section class="pane pane-output" id="resultSection">
+        <div class="pane-head">
+          <h2>输出</h2>
+          <button id="openResultBtn" type="button" class="btn btn-quiet btn-xs hidden">查看成品</button>
+        </div>
+        <p id="statusText" class="status-text">准备好视频、素材和时间轴后，点右上角「开始合成视频」。</p>
+        <div id="progressWrap" class="progress-wrap hidden">
+          <div class="progress-track">
+            <div id="progressBar" class="progress-bar" style="width: 0%;"></div>
+          </div>
+          <span id="progressPct" class="progress-pct">0%</span>
+        </div>
+        <div id="errorBox" class="alert alert-error hidden"></div>
+        <div id="warningBox" class="alert alert-warn hidden"></div>
+        <p id="videoCacheHint" class="hint cache-hint">尚未选择源视频</p>
+      </section>
+    </aside>
+
+    <!-- ===== 底：时间轴 ===== -->
+    <section id="timelineDock" class="panel panel-timeline">
+      <div id="tlResizer" class="tl-resizer" title="拖动调整时间轴高度"></div>
+
+      <div class="tl-toolbar">
+        <div id="tapToolbarGroup" class="tl-group">
+          <button id="stampNextBtn" type="button" class="btn btn-primary btn-sm">打下一拍 <kbd>Space</kbd></button>
+          <button id="stampClearBtn" type="button" class="btn btn-sm" title="插入清屏留白，不消耗清单中的下一个编码">清屏 <kbd>C</kbd></button>
+          <button id="undoStampBtn" type="button" class="btn btn-sm" title="撤回最后一条打轴记录">撤回 <kbd>⌫</kbd></button>
+        </div>
+
+        <div class="beat-strip" title="上一拍 › 当前待打 › 下一拍">
+          <span id="prevCodeDisplay" class="beat beat-side">—</span>
+          <span class="beat-arrow" aria-hidden="true">›</span>
+          <span id="currCodeDisplay" class="beat beat-current">—</span>
+          <span class="beat-arrow" aria-hidden="true">›</span>
+          <span id="nextCodeDisplay" class="beat beat-side">—</span>
+        </div>
+
+        <span id="queueProgressText" class="hint">清单进度：0 / 0</span>
+        <label class="checkbox-label">
+          <input id="rewindOnUndo" type="checkbox" checked />
+          撤回回退 1s
+        </label>
+        <button id="resetQueuePtrBtn" type="button" class="link-btn">重置进度</button>
+
+        <div class="tl-spacer"></div>
+
+        <div id="tlZoomGroup" class="tl-zoom">
+          <button id="tlZoomOutBtn" type="button" class="btn btn-quiet btn-icon" title="缩小（Ctrl + 滚轮）">−</button>
+          <button id="tlZoomFitBtn" type="button" class="btn btn-quiet btn-xs" title="整段铺满">适配</button>
+          <button id="tlZoomInBtn" type="button" class="btn btn-quiet btn-icon" title="放大（Ctrl + 滚轮）">+</button>
+        </div>
+        <div class="seg-tabs" id="tlViewTabs">
+          <button type="button" class="seg-btn active" data-view="track">轨道</button>
+          <button type="button" class="seg-btn" data-view="list">列表 <span id="timelineCount" class="count-badge">0</span></button>
+        </div>
+        <button id="addManualRowBtn" type="button" class="btn btn-quiet btn-xs">+ 加一行</button>
+        <button id="exportLrcBtn" type="button" class="btn btn-quiet btn-xs">导出 .lrc</button>
+        <button id="exportSrtBtn" type="button" class="btn btn-quiet btn-xs">导出 .srt</button>
+        <button id="clearTimelineBtn" type="button" class="btn btn-quiet btn-xs btn-danger-text">清空</button>
+      </div>
+
+      <div class="tl-body">
+        <div id="tlTrackView" class="tl-track-view">
+          <div class="tl-labels" aria-hidden="true">
+            <div class="tl-label-ruler"></div>
+            <div class="tl-label tl-label-video">视频</div>
+            <div class="tl-label tl-label-sticker">贴图</div>
+          </div>
+          <div id="tlScroll" class="tl-scroll">
+            <div id="tlContent" class="tl-content">
+              <div id="tlRuler" class="tl-ruler"></div>
+              <div class="tl-lane tl-lane-video"><div id="tlVideoBar" class="tl-video-bar hidden"></div></div>
+              <div id="tlClips" class="tl-lane tl-lane-sticker"></div>
+              <div id="tlPlayhead" class="tl-playhead hidden"></div>
+            </div>
+          </div>
+          <div id="tlEmptyHint" class="tl-empty">还没有时间点：在左侧填好编码清单后播放视频敲空格，或导入已有时间轴文件。</div>
+        </div>
+
+        <div id="tlListView" class="table-wrap hidden">
+          <table class="timeline-table">
+            <thead>
+              <tr>
+                <th style="width: 34px;">#</th>
+                <th style="width: 92px;">开始(秒)</th>
+                <th style="width: 130px;">结束(秒)</th>
+                <th>编码（留空=清屏）</th>
+                <th style="width: 76px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="timelineBody">
+              <tr>
+                <td colspan="5" class="empty-row">还没有时间点：填好编码清单后播放视频敲空格，或导入已有文件。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===== 成品预览弹窗 ===== -->
+  <div id="exportDialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exportDialogTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="exportDialogTitle">成品预览</h2>
+        <button id="closeExportDialogBtn" type="button" class="btn btn-quiet btn-icon" title="关闭（Esc）">×</button>
+      </div>
+      <div id="previewBox" class="preview hidden">
+        <video id="previewVideo" controls playsinline></video>
+        <div class="actions">
+          <button id="saveOutputBtn" type="button" class="btn btn-primary">保存 / 下载成品 MP4</button>
+          <a id="downloadLink" class="hidden" href="#" download></a>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>
