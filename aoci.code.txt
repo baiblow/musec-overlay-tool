@@ -28,6 +28,7 @@ timeline_single_demo.lrc[ZB2T]: F:提供单时间戳LRC演示样例，包含元�
 ===/<repository>/docs/===
 CONSTITUTION.md[SG8T]: F:确立项目C0至C6不可违背的工程红线与架构契约，覆盖产品边界、单管道渲染、轻量非破坏性剪辑边界、画布对齐、GIF确定性及核心解耦 | R:code:app/models.py,code:app/runtime.py,code:app/srt_parser.py,code:app/assets.py,code:app/renderer.py,code:app/pitch_detector.py,code:app/jobs.py | A:- | S:C0.2放行离线乐器中立单音听音仍禁AI/和弦/MIDI；C1.1澄清禁concat或多overlay实现贴图切换，允许前置单视频轻量非破坏性剪辑用trim/atrim(多段1次concat)生成[base]/[aout]，随后仍须单RGBA管道单overlay(无贴图纯剪辑可直出[base])；核心app模块禁导入fastapi/starlette且禁写死ffmpeg或向安装目录写临时文件
 SPEC_TEMPLATE.md[SG4T]: F:提供L2跨模块新功能规格书的标准精简模板，规范目标、非目标、接口契约、边界条件与验收项编写结构 | R:code:docs/CONSTITUTION.md | A:- | S:-
+USER_MANUAL.md[SU5S]: F:面向最终分发用户的零门槛Markdown使用手册，覆盖解压启动、五步出片、波形剪辑调音、三模式对轴、命名规则、快捷键与FAQ | R:code:packaging/build_portable.py | A:- | S:编译便携包时由build_portable.py自动拷贝为dist/GVMTCT/使用手册.md；须提醒先完整解压防压缩包内直点报错、单音乐器听音不含和弦伴奏歌及>100%音量导出时生效
 
 ===/<repository>/docs/specs/===
 001-demo-mvp.md[SB5T]: F:记录一期Demo MVP规格与验收标准，定义核心数据模型、渲染管线契约、基础HTTP接口及便携打包要求 | R:code:docs/CONSTITUTION.md,code:app/models.py,code:app/renderer.py,code:app/main.py | A:- | S:状态已Verified，全部AC-1至AC-8已实现；本文档确立的一期直传上传与核心解耦契约须在后续迭代保持向后兼容
@@ -43,7 +44,7 @@ SPEC_TEMPLATE.md[SG4T]: F:提供L2跨模块新功能规格书的标准精简模�
 011-nondestructive-simple-editing.md[SB5T]: F:记录Spec 011轻量非破坏性单视频剪辑、音轨波形底纹、音量淡化处理及与离线自动听音单管道合成闭环规格与验收结果 | R:code:docs/CONSTITUTION.md,code:app/models.py,code:app/renderer.py,code:app/pitch_detector.py,code:app/jobs.py,code:app/main.py,code:web/timeline-core.js,code:web/app.js | A:- | S:状态Verified，64项pytest/7项Node单测及GVMTCT.exe离线冒烟全通(零新增依赖仅+0.06MB)；锁定apad短音轨护栏、PTS先归零、零贴图直出、预览音量钳制1.0与统一Ctrl+Z
 
 ===/<repository>/packaging/===
-build_portable.py[OV7M]: F:通过PyInstaller编译Windows无黑框GVMTCT便携目录，先改名备份防半删，生成图标、拷贝内置FFmpeg与新版使用说明并清缓存 | R:code:run.py,code:packaging/generate_icon.py,code:bin/FFMPEG_LICENSE.txt,code:web/index.html | A:APP_NAME,main | S:编译前改名备份dist/GVMTCT作占用探测，遇锁零删直退且失败还原；不拷packs；强检ffmpeg/ffprobe并嵌gvmtct.ico；收集uvicorn/webview/clr_loader/pythonnet并排除numpy.testing/f2py/tests及pytest；回退bat用GBK，说明含先解压与历史视频；自动清build/.spec
+build_portable.py[OV7M]: F:通过PyInstaller编译Windows无黑框GVMTCT便携目录，先改名备份防占用半删，生成图标、拷贝内置FFmpeg与双格式使用手册并清缓存 | R:code:run.py,code:packaging/generate_icon.py,code:bin/FFMPEG_LICENSE.txt,code:docs/USER_MANUAL.md,code:web/index.html | A:APP_NAME,main | S:编译前改名备份dist/GVMTCT作占用探测，遇锁零删直退且失败还原；强检ffmpeg/ffprobe并嵌gvmtct.ico；随包输出使用手册.md与新版使用说明.txt及GBK回退bat；排除numpy.testing/f2py/tests及pytest并清build/.spec
 generate_icon.py[XV4T]: F:用Pillow超采样绘制GVMTCT蓝色圆角播放框标志，生成网页图标web/logo.png与多尺寸Windows图标packaging/gvmtct.ico | R:code:packaging/build_portable.py,code:web/index.html | A:BRAND_BLUE,ICO_SIZES,render_logo_rgba,generate_icons | S:1024px画布绘制后LANCZOS缩至256px PNG与16至256px七档ICO，主色固定#3d8bff；被build_portable.py在PyInstaller编译前自动调用
 
 ===/<repository>/web/===
