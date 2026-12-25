@@ -126,7 +126,9 @@
   const prevCodeDisplay = document.getElementById("prevCodeDisplay");
   const currCodeDisplay = document.getElementById("currCodeDisplay");
   const nextCodeDisplay = document.getElementById("nextCodeDisplay");
+  const tapQueuePreview = document.getElementById("tapQueuePreview");
   const stampNextBtn = document.getElementById("stampNextBtn");
+  const stampNextLabel = document.getElementById("stampNextLabel");
   const stampClearBtn = document.getElementById("stampClearBtn");
   const undoStampBtn = document.getElementById("undoStampBtn");
   const queueProgressText = document.getElementById("queueProgressText");
@@ -2604,7 +2606,7 @@
       state.editAudio.fadeOutMs > 0;
     if (audioEditMenuBtn) audioEditMenuBtn.classList.toggle("is-active-edit", hasAudioFx);
     if (audioEditBtnLabel) {
-      audioEditBtnLabel.textContent = state.editAudio.muted ? "静音" : pct !== 100 ? `音量 ${pct}%` : "音频";
+      audioEditBtnLabel.textContent = state.editAudio.muted ? "静音" : pct !== 100 ? `${pct}%` : "音频";
     }
   }
 
@@ -3298,10 +3300,23 @@
   function updateTapHud() {
     const len = state.queueCodes.length;
     const cur = state.queueCursor;
-    prevCodeDisplay.textContent = cur > 0 ? state.queueCodes[cur - 1] : "—";
-    currCodeDisplay.textContent = cur < len ? state.queueCodes[cur] : len > 0 ? "已全部打完" : "请先填清单";
-    nextCodeDisplay.textContent = cur + 1 < len ? state.queueCodes[cur + 1] : "—";
-    queueProgressText.textContent = `清单进度：${cur} / ${len}`;
+    const hasQueue = len > 0;
+    const nextToken = cur < len ? state.queueCodes[cur] : "";
+
+    if (prevCodeDisplay) prevCodeDisplay.textContent = cur > 0 ? state.queueCodes[cur - 1] : "—";
+    if (currCodeDisplay) currCodeDisplay.textContent = cur < len ? nextToken : "已打完";
+    if (nextCodeDisplay) nextCodeDisplay.textContent = cur + 1 < len ? state.queueCodes[cur + 1] : "—";
+    if (tapQueuePreview) tapQueuePreview.classList.toggle("hidden", !hasQueue);
+
+    if (queueProgressText) {
+      queueProgressText.textContent = hasQueue ? `清单进度：${cur} / ${len}` : "清单未填写（填好后按空格踩点）";
+    }
+    if (resetQueuePtrBtn) {
+      resetQueuePtrBtn.classList.toggle("hidden", !hasQueue || cur === 0);
+    }
+    if (stampNextLabel) {
+      stampNextLabel.textContent = !hasQueue ? "打下一拍" : cur < len ? `打拍 · ${nextToken}` : "已打完";
+    }
 
     if (tapControlsWrap) {
       tapControlsWrap.classList.toggle("hidden", state.timelineMode !== "tap");
@@ -3309,9 +3324,9 @@
       tapToolbarGroup.classList.toggle("hidden", state.timelineMode !== "tap");
     }
     if (nextBeatOverlay && nextBeatCode) {
-      const showNextBeat = state.timelineMode === "tap" && Boolean(sourceVideo.src) && len > 0 && cur < len;
+      const showNextBeat = state.timelineMode === "tap" && Boolean(sourceVideo.src) && hasQueue && cur < len;
       nextBeatOverlay.classList.toggle("hidden", !showNextBeat);
-      if (showNextBeat) nextBeatCode.textContent = state.queueCodes[cur];
+      if (showNextBeat) nextBeatCode.textContent = nextToken;
     }
   }
 
@@ -4130,6 +4145,7 @@
       e.stopPropagation();
       const willOpen = !tlMorePop.classList.contains("is-open");
       closeSpeedMenu();
+      closeAudioEditPop();
       tlMorePop.classList.toggle("is-open", willOpen);
       tlMoreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
       tlMoreBtn.blur();

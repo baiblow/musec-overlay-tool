@@ -372,7 +372,24 @@
             </div>
             <textarea id="codeQueueInput" rows="3" placeholder="A1, PULSE, -, B2, PULSE"></textarea>
           </div>
-          <p class="hint">当自动标注未识别或需要临时手动踩点时使用；切换后底部会展开打拍工具条，按空格键记录当前时间点（写 - 或「空」清屏留白）。</p>
+          <div class="tap-queue-card">
+            <div class="tap-queue-meta">
+              <span id="queueProgressText" class="tap-queue-progress">清单未填写</span>
+              <button id="resetQueuePtrBtn" type="button" class="link-btn hidden">重置进度</button>
+            </div>
+            <div id="tapQueuePreview" class="tap-queue-preview hidden" title="上一拍 › 当前待打 › 下一拍">
+              <span id="prevCodeDisplay" class="beat beat-side">—</span>
+              <span class="beat-arrow" aria-hidden="true">›</span>
+              <span id="currCodeDisplay" class="beat beat-current">—</span>
+              <span class="beat-arrow" aria-hidden="true">›</span>
+              <span id="nextCodeDisplay" class="beat beat-side">—</span>
+            </div>
+            <label class="checkbox-label tap-rewind-check">
+              <input id="rewindOnUndo" type="checkbox" checked />
+              撤回上一拍时自动回退 1 秒
+            </label>
+          </div>
+          <p class="hint">播放视频时按空格键即可按清单顺序踩点（清单里写 - 或「空」代表清屏留白）。</p>
         </div>
 
         <div id="autoPitchPanel" class="auto-pitch-panel hidden">
@@ -639,12 +656,50 @@
 
       <div class="tl-toolbar">
         <div id="editToolbarGroup" class="tl-edit-group" aria-label="轻量剪辑与音频处理">
-          <button id="splitClipBtn" type="button" class="btn btn-quiet btn-xs" disabled title="在播放头位置分割视频片段（S）">分割 <kbd>S</kbd></button>
-          <button id="deleteClipBtn" type="button" class="btn btn-quiet btn-xs" disabled title="波纹删除当前选中的视频片段（Delete）">删段</button>
-          <button id="trimInBtn" type="button" class="btn btn-quiet btn-xs" disabled title="将当前播放头设为片头入点（I）">入点 <kbd>I</kbd></button>
-          <button id="trimOutBtn" type="button" class="btn btn-quiet btn-xs" disabled title="将当前播放头设为片尾出点（O）">出点 <kbd>O</kbd></button>
+          <button id="splitClipBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" disabled title="在播放头位置分割视频片段（快捷键 S）" aria-label="分割视频片段">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 6H5a1.5 1.5 0 0 0-1.5 1.5v9A1.5 1.5 0 0 0 5 18h3"></path>
+              <path d="M16 6h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 18h-3"></path>
+              <path d="M12 3.5v17"></path>
+            </svg>
+          </button>
+          <button id="trimInBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" disabled title="设为片头入点，裁掉播放头之前的画面（快捷键 I）" aria-label="设为片头入点">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 4v16"></path>
+              <path d="M7 4h4"></path>
+              <path d="M7 20h4"></path>
+              <path d="M12 12h8"></path>
+              <path d="M16.5 8.5L20 12l-3.5 3.5"></path>
+            </svg>
+          </button>
+          <button id="trimOutBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" disabled title="设为片尾出点，裁掉播放头之后的画面（快捷键 O）" aria-label="设为片尾出点">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 4v16"></path>
+              <path d="M17 4h-4"></path>
+              <path d="M17 20h-4"></path>
+              <path d="M12 12H4"></path>
+              <path d="M7.5 8.5L4 12l3.5 3.5"></path>
+            </svg>
+          </button>
+          <button id="deleteClipBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" disabled title="波纹删除当前选中的视频片段（快捷键 Delete）" aria-label="删除选中视频片段">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 7h15"></path>
+              <path d="M9.5 7V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3V7"></path>
+              <path d="M6.8 7l.7 11.8c.1.9.8 1.7 1.7 1.7h5.6c.9 0 1.6-.8 1.7-1.7L17.2 7"></path>
+              <path d="M10 11v5"></path>
+              <path d="M14 11v5"></path>
+            </svg>
+          </button>
+
+          <span class="tl-divider" aria-hidden="true"></span>
+
           <div id="audioEditMenu" class="audio-edit-menu">
-            <button id="audioEditMenuBtn" type="button" class="btn btn-quiet btn-xs" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="audioEditPop" title="调整成片音量、静音与片头/片尾淡入淡出">
+            <button id="audioEditMenuBtn" type="button" class="btn btn-quiet btn-xs tl-audio-btn" disabled aria-haspopup="dialog" aria-expanded="false" aria-controls="audioEditPop" title="调整成片音量、静音与片头/片尾淡入淡出">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 5L6.5 9H3.5v6h3L11 19V5z"></path>
+                <path d="M15.5 8.8a4.8 4.8 0 0 1 0 6.4"></path>
+                <path d="M18.5 6.2a8.5 8.5 0 0 1 0 11.6"></path>
+              </svg>
               <span id="audioEditBtnLabel">音频</span><span class="caret" aria-hidden="true">▾</span>
             </button>
             <div id="audioEditPop" class="audio-edit-pop hidden" role="dialog" aria-label="音频与淡入淡出设置">
@@ -670,58 +725,56 @@
               </div>
             </div>
           </div>
-          <button id="resetEditBtn" type="button" class="link-btn btn-danger-text hidden" title="还原为未剪辑完整源视频（可 Ctrl+Z 撤销）">重置剪辑</button>
+          <button id="resetEditBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn tl-reset-edit-btn hidden" title="还原为未剪辑完整源视频与默认音频（可按 Ctrl+Z 撤销）" aria-label="重置视频剪辑">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 12a8.5 8.5 0 1 0 2.3-5.8L3.5 8.5"></path>
+              <path d="M3.5 4v4.5H8"></path>
+            </svg>
+          </button>
         </div>
 
         <div id="tapControlsWrap" class="tl-tap-wrap hidden">
+          <span class="tl-divider" aria-hidden="true"></span>
           <div id="tapToolbarGroup" class="tl-group">
-            <button id="stampNextBtn" type="button" class="btn btn-primary btn-sm">打下一拍 <kbd>Space</kbd></button>
-            <button id="stampClearBtn" type="button" class="btn btn-sm" title="插入清屏留白，不消耗清单中的下一个编码">清屏 <kbd>C</kbd></button>
-            <button id="undoStampBtn" type="button" class="btn btn-sm btn-undo" title="撤回最后一条打轴记录" aria-label="撤回最后一条打轴记录">
+            <button id="stampNextBtn" type="button" class="btn btn-primary btn-xs tl-stamp-btn" title="按清单顺序记录当前时间点（快捷键 Space）">
+              <span id="stampNextLabel" class="tl-stamp-label">打下一拍</span>
+              <kbd>Space</kbd>
+            </button>
+            <button id="stampClearBtn" type="button" class="btn btn-xs" title="插入清屏留白，不消耗清单中的下一个编码（快捷键 C）">清屏 <kbd>C</kbd></button>
+            <button id="undoStampBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" title="撤回最后一条打轴记录（快捷键 Backspace）" aria-label="撤回最后一条打轴记录">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 14L4 9l5-5"></path>
                 <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
               </svg>
-              <kbd>⌫</kbd>
             </button>
           </div>
-
-          <div class="beat-strip" title="上一拍 › 当前待打 › 下一拍">
-            <span id="prevCodeDisplay" class="beat beat-side">—</span>
-            <span class="beat-arrow" aria-hidden="true">›</span>
-            <span id="currCodeDisplay" class="beat beat-current">—</span>
-            <span class="beat-arrow" aria-hidden="true">›</span>
-            <span id="nextCodeDisplay" class="beat beat-side">—</span>
-          </div>
-
-          <span id="queueProgressText" class="hint tl-queue-progress">清单进度：0 / 0</span>
-          <label class="checkbox-label tl-rewind-label">
-            <input id="rewindOnUndo" type="checkbox" checked />
-            撤回回退 1s
-          </label>
-          <button id="resetQueuePtrBtn" type="button" class="link-btn tl-reset-ptr">重置进度</button>
         </div>
 
         <div class="tl-spacer"></div>
 
         <div id="tlZoomGroup" class="tl-zoom">
-          <button id="tlZoomOutBtn" type="button" class="btn btn-quiet btn-icon" title="缩小（Ctrl + 滚轮）">−</button>
-          <button id="tlZoomFitBtn" type="button" class="btn btn-quiet btn-xs" title="整段铺满">适配</button>
-          <button id="tlZoomInBtn" type="button" class="btn btn-quiet btn-icon" title="放大（Ctrl + 滚轮）">+</button>
+          <button id="tlZoomOutBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" title="缩小时间轴（Ctrl + 滚轮）" aria-label="缩小时间轴">−</button>
+          <button id="tlZoomFitBtn" type="button" class="btn btn-quiet btn-xs" title="整段铺满当前窗口">适配</button>
+          <button id="tlZoomInBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" title="放大时间轴（Ctrl + 滚轮）" aria-label="放大时间轴">+</button>
         </div>
         <div class="seg-tabs" id="tlViewTabs">
           <button type="button" class="seg-btn active" data-view="track">轨道</button>
           <button type="button" class="seg-btn" data-view="list">列表 <span id="timelineCount" class="count-badge">0</span></button>
         </div>
         <div id="tlMoreMenu" class="more-menu">
-          <button id="tlMoreBtn" type="button" class="btn btn-quiet btn-xs" aria-haspopup="menu" aria-expanded="false" aria-controls="tlMorePop" title="更多时间轴操作">
-            <span>更多</span><span class="caret" aria-hidden="true">▾</span>
+          <button id="tlMoreBtn" type="button" class="btn btn-quiet btn-icon tl-tool-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tlMorePop" title="更多时间轴操作（插入空行 / 导出 / 清空）" aria-label="更多时间轴操作">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.6"></circle>
+              <circle cx="12" cy="12" r="1.6"></circle>
+              <circle cx="19" cy="12" r="1.6"></circle>
+            </svg>
           </button>
           <div id="tlMorePop" class="more-pop" role="menu" aria-label="更多时间轴操作">
-            <button id="addManualRowBtn" type="button" class="btn btn-quiet btn-xs">+ 加一行</button>
-            <button id="exportLrcBtn" type="button" class="btn btn-quiet btn-xs">导出 .lrc</button>
-            <button id="exportSrtBtn" type="button" class="btn btn-quiet btn-xs">导出 .srt</button>
-            <button id="clearTimelineBtn" type="button" class="btn btn-quiet btn-xs btn-danger-text">清空</button>
+            <button id="addManualRowBtn" type="button" class="btn btn-quiet btn-xs">+ 插入空行</button>
+            <button id="exportLrcBtn" type="button" class="btn btn-quiet btn-xs">导出 .lrc 时间轴</button>
+            <button id="exportSrtBtn" type="button" class="btn btn-quiet btn-xs">导出 .srt 字幕轴</button>
+            <div class="more-pop-sep" role="separator"></div>
+            <button id="clearTimelineBtn" type="button" class="btn btn-quiet btn-xs btn-danger-text">清空时间轴</button>
           </div>
         </div>
       </div>
