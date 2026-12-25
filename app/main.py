@@ -1,12 +1,13 @@
 """Thin FastAPI application layer (Constitution C6).
 
-All video/SRT/asset/pack processing logic lives in pure-Python modules; this module only
+All video/SRT/asset processing logic lives in pure-Python modules; this module only
 handles HTTP endpoints, safe upload streaming, static asset serving, and serialization.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
 import math
 import mimetypes
 from pathlib import Path
@@ -19,16 +20,18 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from app.assets import SUPPORTED_ASSET_EXTENSIONS
+from app.assets import (
+    AssetCatalog,
+    DirectoryAssetSource,
+    SUPPORTED_ASSET_EXTENSIONS,
+    normalize_asset_code,
+)
 from app.jobs import JobManager
 from app.models import LayoutConfig
-from app.packs import PackInfo, PackManager
 from app.runtime import (
-    get_packs_dir,
     get_web_dir,
     get_work_root,
     is_frozen,
-    open_folder_in_explorer,
     resolve_ffmpeg,
     resolve_ffprobe,
 )
@@ -87,20 +90,35 @@ def _parse_bool_flag(raw: object) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
-def _serialize_pack(pack: PackInfo) -> dict:
-    return {
-        "name": pack.name,
-        "asset_count": pack.asset_count,
-        "codes": pack.codes,
-        "code_to_filename": pack.code_to_filename,
-        "warnings": pack.warnings,
-        "revision": pack.revision,
-    }
+def _parse_excluded_codes(raw: object) -> set[str]:
+    if not isinstance(raw, str) or not raw.strip():
+        return set()
+    stripped = raw.strip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return {normalize_asset_code(str(item)) for item in parsed if str(item).strip()}
+        except ValueError:
+            pass
+    return {normalize_asset_code(part) for part in stripped.split(",") if part.strip()}
+
+
+def _remove_same_stem_assets(target_dir: Path, stem: str) -> None:
+    target_norm = normalize_asset_code(stem)
+    if not target_dir.is_dir():
+        return
+    for existing in list(target_dir.iterdir()):
+        if not existing.is_file():
+            continue
+        if existing.suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
+            continue
+        if normalize_asset_code(existing.stem) == target_norm:
+            existing.unlink(missing_ok=True)
 
 
 def create_app(
     job_manager: JobManager | None = None,
-    pack_manager: PackManager | None = None,
     *,
     shutdown_callback: Callable[[], None] | None = None,
     can_shutdown: Callable[[], bool] | bool | None = None,
@@ -108,10 +126,9 @@ def create_app(
     """Create and configure the FastAPI application instance."""
     app = FastAPI(
         title="通用视频素材贴图合成工具",
-        version="0.2.0",
+        version="0.3.0",
     )
     app.state.job_manager = job_manager or JobManager()
-    app.state.pack_manager = pack_manager or PackManager(get_packs_dir())
 
     def _is_shutdown_enabled() -> bool:
         if shutdown_callback is None:
@@ -137,7 +154,6 @@ def create_app(
     def health_check() -> JSONResponse:
         ffmpeg = resolve_ffmpeg()
         ffprobe = resolve_ffprobe()
-        packs_mgr: PackManager = app.state.pack_manager
         return JSONResponse(
             {
                 "status": "ok" if (ffmpeg.available and ffprobe.available) else "degraded",
@@ -151,7 +167,6 @@ def create_app(
                     "source": ffprobe.source,
                 },
                 "work_root": str(get_work_root()),
-                "packs_dir": str(packs_mgr.packs_dir),
                 "pipeline_ready": ffmpeg.available and ffprobe.available,
                 "can_shutdown": _is_shutdown_enabled(),
             }
@@ -209,57 +224,20 @@ def create_app(
         mime, _ = mimetypes.guess_type(str(session.path))
         return FileResponse(path=session.path, media_type=mime or "video/mp4")
 
-    @app.get("/api/packs")
-    def list_asset_packs() -> JSONResponse:
-        packs_mgr: PackManager = app.state.pack_manager
-        packs = packs_mgr.list_packs()
-        return JSONResponse(
-            {
-                "packs_dir": str(packs_mgr.packs_dir),
-                "packs": [_serialize_pack(p) for p in packs],
-            }
-        )
+    @app.post("/api/asset-folders/{folder_id}/refresh")
+    def refresh_asset_folder(folder_id: str) -> JSONResponse:
+        manager: JobManager = app.state.job_manager
+        result = manager.scan_asset_folder(folder_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="素材文件夹会话已失效或目录已不存在，请重新选择文件夹。")
+        return JSONResponse(result)
 
-    @app.post("/api/packs")
-    async def create_or_update_asset_pack(request: Request) -> JSONResponse:
-        form = await request.form()
-        try:
-            pack_name = str(form.get("pack_name") or "").strip()
-            if not pack_name:
-                raise HTTPException(status_code=400, detail="请填写素材包名称。")
-
-            uploaded_files: list[tuple[str, bytes]] = []
-            for item in form.getlist("files"):
-                if not isinstance(item, StarletteUploadFile) or not item.filename:
-                    continue
-                uploaded_files.append((item.filename, await item.read()))
-
-            packs_mgr: PackManager = app.state.pack_manager
-            try:
-                info = packs_mgr.create_or_update_pack(pack_name, uploaded_files)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-            return JSONResponse({"pack": _serialize_pack(info)}, status_code=201)
-        finally:
-            await form.close()
-
-    @app.post("/api/packs/open-folder")
-    def open_packs_folder() -> JSONResponse:
-        packs_mgr: PackManager = app.state.pack_manager
-        packs_mgr.packs_dir.mkdir(parents=True, exist_ok=True)
-        opened = open_folder_in_explorer(packs_mgr.packs_dir)
-        return JSONResponse({"opened": opened, "packs_dir": str(packs_mgr.packs_dir)})
-
-    @app.get("/api/packs/{pack_name}/preview/{code}")
-    def preview_pack_asset(pack_name: str, code: str) -> FileResponse:
-        packs_mgr: PackManager = app.state.pack_manager
-        try:
-            asset_path = packs_mgr.resolve_preview_file(pack_name, code)
-        except (ValueError, FileNotFoundError) as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if asset_path is None or not asset_path.is_file():
-            raise HTTPException(status_code=404, detail=f"素材包「{pack_name}」中未找到编码「{code}」")
+    @app.get("/api/asset-folders/{folder_id}/preview/{code}")
+    def preview_asset_folder_file(folder_id: str, code: str) -> FileResponse:
+        manager: JobManager = app.state.job_manager
+        asset_path = manager.resolve_asset_folder_preview(folder_id, code)
+        if asset_path is None:
+            raise HTTPException(status_code=404, detail=f"当前素材文件夹中未找到编码「{code}」")
         mime, _ = mimetypes.guess_type(str(asset_path))
         return FileResponse(
             path=asset_path,
@@ -353,9 +331,8 @@ def create_app(
                 raise HTTPException(status_code=400, detail="请先打好时间轴或上传时间轴文件（.srt / .lrc / .txt）。")
 
             manager: JobManager = app.state.job_manager
-            packs_mgr: PackManager = app.state.pack_manager
 
-            # Source video: either reusable video_id session (Phase 2) or direct upload (Phase 1).
+            # Source video: either reusable video_id session or direct upload.
             video_id_raw = form.get("video_id")
             video_item = form.get("video")
             reused_video_session = None
@@ -375,14 +352,27 @@ def create_app(
             elif not (isinstance(video_item, StarletteUploadFile) and video_item.filename):
                 raise HTTPException(status_code=400, detail="请先选择一个源视频文件。")
 
-            # Asset source: either named local pack folder (Phase 2) or uploaded files (Phase 1).
-            pack_name_raw = form.get("pack_name")
-            pack_dir: Path | None = None
-            if isinstance(pack_name_raw, str) and pack_name_raw.strip():
-                try:
-                    pack_dir = packs_mgr.get_pack_dir(pack_name_raw.strip())
-                except (ValueError, FileNotFoundError) as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            # Asset source: controlled local folder session, uploaded files, or folder + exclusions/overrides.
+            folder_id_raw = form.get("asset_folder_id")
+            folder_session = None
+            if isinstance(folder_id_raw, str) and folder_id_raw.strip():
+                folder_session = manager.get_asset_folder(folder_id_raw.strip())
+                if folder_session is None:
+                    return JSONResponse(
+                        status_code=400,
+                        content={
+                            "detail": "所选素材文件夹会话已失效或目录已移动，请重新点击文件夹图标导入。",
+                            "error_code": "asset_folder_expired",
+                        },
+                        headers={"X-Error-Code": "asset_folder_expired"},
+                    )
+
+            excluded_codes = _parse_excluded_codes(form.get("excluded_codes"))
+            uploaded_assets = [
+                item
+                for item in form.getlist("assets")
+                if isinstance(item, StarletteUploadFile) and item.filename
+            ]
 
             job_id, work_dir = manager.allocate_job_dir()
             try:
@@ -396,18 +386,30 @@ def create_app(
                     _save_upload_file(video_item, video_path)
                     cleanup_video_after = True
 
-                if pack_dir is not None:
-                    assets_dir = pack_dir
+                assets_recursive = False
+                if folder_session is not None and not excluded_codes and not uploaded_assets:
+                    assets_dir = folder_session.root_path
                     cleanup_assets_after = False
+                    assets_recursive = True
                 else:
                     assets_dir = work_dir / "assets"
                     assets_dir.mkdir(parents=True, exist_ok=True)
-                    for idx, item in enumerate(form.getlist("assets")):
-                        if not isinstance(item, StarletteUploadFile) or not item.filename:
-                            continue
+                    if folder_session is not None:
+                        folder_catalog = AssetCatalog.from_source(
+                            DirectoryAssetSource(folder_session.root_path, recursive=True)
+                        )
+                        for norm_key, src_path in folder_catalog.mapping.items():
+                            if norm_key in excluded_codes:
+                                continue
+                            if not src_path.is_file():
+                                continue
+                            _remove_same_stem_assets(assets_dir, src_path.stem)
+                            shutil.copy2(src_path, assets_dir / src_path.name)
+                    for idx, item in enumerate(uploaded_assets):
                         safe_name = _safe_filename(item.filename, f"asset_{idx}")
                         if Path(safe_name).suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
                             continue
+                        _remove_same_stem_assets(assets_dir, Path(safe_name).stem)
                         _save_upload_file(item, assets_dir / safe_name)
                     cleanup_assets_after = True
 
@@ -420,6 +422,7 @@ def create_app(
                     layout=layout,
                     cleanup_video_after=cleanup_video_after,
                     cleanup_assets_after=cleanup_assets_after,
+                    assets_recursive=assets_recursive,
                     video_id=reused_video_session.video_id if reused_video_session is not None else None,
                 )
             except HTTPException:

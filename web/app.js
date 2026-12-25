@@ -4,17 +4,32 @@
   // === DOM References ===
   const studioApp = document.getElementById("studioApp");
   const appMenubar = document.getElementById("appMenubar");
+  const windowControls = document.getElementById("windowControls");
+  const windowResizeGrips = document.getElementById("windowResizeGrips");
+  const winMinBtn = document.getElementById("winMinBtn");
+  const winMaxBtn = document.getElementById("winMaxBtn");
+  const winCloseBtn = document.getElementById("winCloseBtn");
   const shutdownMenuSep = document.getElementById("shutdownMenuSep");
   const menuViewOutputItem = document.getElementById("menuViewOutputItem");
+  const menuUndoItem = document.getElementById("menuUndoItem");
   const checkThemeDark = document.getElementById("checkThemeDark");
   const checkThemeLight = document.getElementById("checkThemeLight");
   const checkViewTrack = document.getElementById("checkViewTrack");
   const checkViewList = document.getElementById("checkViewList");
+
   const helpDialog = document.getElementById("helpDialog");
   const helpDialogTitle = document.getElementById("helpDialogTitle");
   const helpDialogBody = document.getElementById("helpDialogBody");
   const closeHelpDialogBtn = document.getElementById("closeHelpDialogBtn");
   const okHelpDialogBtn = document.getElementById("okHelpDialogBtn");
+
+  const unsavedCloseDialog = document.getElementById("unsavedCloseDialog");
+  const unsavedCloseTitle = document.getElementById("unsavedCloseTitle");
+  const unsavedCloseMessage = document.getElementById("unsavedCloseMessage");
+  const saveAndExitBtn = document.getElementById("saveAndExitBtn");
+  const discardAndExitBtn = document.getElementById("discardAndExitBtn");
+  const cancelExitBtn = document.getElementById("cancelExitBtn");
+
   const leftPanelTabs = document.getElementById("leftPanelTabs");
   const leftAssetsPane = document.getElementById("leftAssetsPane");
   const leftSourcePane = document.getElementById("leftSourcePane");
@@ -67,22 +82,15 @@
   const normCoordHint = document.getElementById("normCoordHint");
   const resetPosBtn = document.getElementById("resetPosBtn");
 
-  const assetSourceTabs = document.getElementById("assetSourceTabs");
-  const packPanel = document.getElementById("packPanel");
-  const uploadAssetPanel = document.getElementById("uploadAssetPanel");
-  const packSelect = document.getElementById("packSelect");
-  const refreshPacksBtn = document.getElementById("refreshPacksBtn");
-  const openPacksDirBtn = document.getElementById("openPacksDirBtn");
-  const toggleNewPackBtn = document.getElementById("toggleNewPackBtn");
-  const packsDirHint = document.getElementById("packsDirHint");
-  const newPackBox = document.getElementById("newPackBox");
-  const newPackName = document.getElementById("newPackName");
-  const newPackFiles = document.getElementById("newPackFiles");
-  const createPackBtn = document.getElementById("createPackBtn");
-  const cancelNewPackBtn = document.getElementById("cancelNewPackBtn");
-  const packCodesBox = document.getElementById("packCodesBox");
+  // New Asset Library DOM (no packs)
+  const refreshAssetsBtn = document.getElementById("refreshAssetsBtn");
+  const importFolderBtn = document.getElementById("importFolderBtn");
+  const addAssetsBtn = document.getElementById("addAssetsBtn");
+  const assetFolderInput = document.getElementById("assetFolderInput");
   const assetsInput = document.getElementById("assetsInput");
   const assetsSummary = document.getElementById("assetsSummary");
+  const clearAssetsBtn = document.getElementById("clearAssetsBtn");
+  const assetGrid = document.getElementById("assetGrid");
   const missingCheckBar = document.getElementById("missingCheckBar");
 
   const timelineModeTabs = document.getElementById("timelineModeTabs");
@@ -132,6 +140,7 @@
   const tlListView = document.getElementById("tlListView");
 
   const renderBtn = document.getElementById("renderBtn");
+  const compactRenderBtn = document.getElementById("compactRenderBtn");
   const openResultBtn = document.getElementById("openResultBtn");
   const statusText = document.getElementById("statusText");
   const progressWrap = document.getElementById("progressWrap");
@@ -146,8 +155,16 @@
   const saveOutputBtn = document.getElementById("saveOutputBtn");
   const downloadLink = document.getElementById("downloadLink");
 
-  // === Application State ===
+  // === Constants ===
   const CLEAR_TOKENS = new Set(["-", "空", "清屏", "clear", "none", "blank"]);
+  const SUPPORTED_EXTS = new Set([".gif", ".png", ".webp", ".jpg", ".jpeg"]);
+  const EXT_PRIORITY = { ".gif": 0, ".png": 1, ".webp": 2, ".jpg": 3, ".jpeg": 4 };
+  const SKIP_DIR_NAMES = new Set(["__pycache__", "node_modules", "__macosx"]);
+  const MAX_SCAN_FILES = 1000;
+  const MAX_SCAN_DEPTH = 5;
+  const MAX_UNDO_STEPS = 20;
+  const SAVED_LAYOUT_KEY = "musec_saved_layout";
+  const LAYOUT_META_PREFIX = "[gvmtct-layout:";
   const CLIP_PALETTE = [
     "rgba(79, 124, 255, 0.85)",
     "rgba(47, 184, 163, 0.85)",
@@ -160,7 +177,14 @@
   ];
   const TL_MIN_HEIGHT = 160;
   const TL_MAX_HEIGHT = 420;
+  const FFMPEG_SOURCE_LABELS = {
+    bundled: "内置便携 FFmpeg",
+    project_bin: "项目本地 FFmpeg",
+    env_override: "自定义路径 FFmpeg",
+    system_path: "系统环境 FFmpeg",
+  };
 
+  // === Application State ===
   const state = {
     sourceFile: null,
     localVideoUrl: null,
@@ -174,36 +198,49 @@
     videoDurationMs: 0,
     playbackRate: 1.0,
 
-    assetSource: "pack", // "pack" | "upload"
-    packs: [],
-    selectedPack: "",
-    // normCode -> { url, stillUrl, isGif, width, height, displayCode }
-    previewAssetMap: new Map(),
-    uploadedFiles: [],
-    uploadedBlobUrls: [],
+    // Asset library: controlled desktop folder session OR browser folder + manual override layer
+    desktopFolderId: null,
+    desktopFolderName: "",
+    desktopFolderRevision: "",
+    desktopFolderAssets: [], // [{ code, filename, rel_path, is_gif }]
+    browserFolderName: "",
+    browserDirHandle: null,
+    browserFolderFiles: new Map(), // normCode -> { file, code, filename, relPath, isGif }
+    extraAddedFiles: new Map(), // normCode -> { file, code, filename, isGif } (always overrides folder)
+    excludedCodes: new Set(), // normCode manually removed from folder layer
+    selectedPreviewCode: "", // normCode explicitly clicked in asset grid
+    previewAssetMap: new Map(), // normCode -> { url, stillUrl, isGif, width, height, displayCode, relPath, origin }
+    activeBlobUrls: [],
     currentPreviewImgUrl: "",
     currentNaturalSize: { width: 220, height: 180 },
 
-    timelineMode: "tap", // "tap" | "file"
+    // Timeline mode defaults to "file" (manual tap serves as fallback)
+    timelineMode: "file",
     lastSelectedTimelineFile: null,
+    preferredSaveFormat: "lrc", // "lrc" | "srt" (tracks imported/saved format)
+    browserSaveHandle: null,
     queueCodes: [],
     queueCursor: 0,
-    // Each entry: { id, startMs, endMs: number | null, code: string, fromQueue: boolean }
     timeline: [],
     nextEntryId: 1,
+    undoStack: [],
 
-    // Rendered video rect inside videoStage (for exact 1:1 coordinate mapping)
+    // Extensible dirty tracking (decoupled from render cache invalidation)
+    dirty: {
+      timeline: false,
+      layout: false,
+      output: false,
+    },
+    pendingExitAction: null, // "desktop" | "shutdown" | null
+
     viewportRect: { left: 0, top: 0, width: 0, height: 0, scale: 1 },
-
     pollTimer: null,
     lastCompletedJobId: null,
-    lastRenderedPack: null,
     isRendering: false,
 
-    // Visual timeline, caching & responsive workbench state (Spec 005)
-    pxPerSec: 0, // 0 = auto-fit to track viewport width
-    tlView: "track", // "track" | "list"
-    leftTab: "assets", // "assets" | "source"
+    pxPerSec: 0,
+    tlView: "track",
+    leftTab: "assets",
     inspectorOpen: false,
     timelineHeight: 200,
     playheadRaf: null,
@@ -235,13 +272,25 @@
     lastOverlayActiveKey: "",
     lastFocusedBeforeModal: null,
     lastFocusedBeforeHelp: null,
+    lastFocusedBeforeClose: null,
     openMenuId: null,
     healthData: null,
+    desktopWired: false,
+    windowMaximized: false,
   };
 
   // === Helpers ===
   function normCode(code) {
     return String(code || "").trim().toLowerCase();
+  }
+
+  function fileExt(name) {
+    const idx = String(name || "").lastIndexOf(".");
+    return idx >= 0 ? String(name).slice(idx).toLowerCase() : "";
+  }
+
+  function fileStem(name) {
+    return String(name || "").replace(/\.[^.]+$/, "");
   }
 
   function isClearToken(raw) {
@@ -309,41 +358,402 @@
     errorBox.classList.add("hidden");
   }
 
+  function hasPywebviewApi() {
+    return Boolean(window.pywebview && window.pywebview.api);
+  }
+
+  function syncRenderButtonPair(fullText, compactText, disabled) {
+    if (renderBtn) {
+      renderBtn.textContent = fullText;
+      renderBtn.disabled = disabled;
+    }
+    if (compactRenderBtn) {
+      compactRenderBtn.textContent = compactText;
+      compactRenderBtn.disabled = disabled;
+    }
+  }
+
   function setProgress(pct) {
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
     progressWrap.classList.remove("hidden");
     progressBar.style.width = `${clamped}%`;
     progressPct.textContent = `${clamped}%`;
     if (state.isRendering) {
-      renderBtn.textContent = `合成中 ${clamped}%`;
+      syncRenderButtonPair(`合成中 ${clamped}%`, `合成 ${clamped}%`, true);
     }
   }
 
-  function getModalFocusableElements() {
-    if (!exportDialog) return [];
+  // === Layout Persistence & Dirty State Management ===
+  function getCurrentLayoutSnapshot() {
+    return {
+      x: parseInt(xInput.value, 10) || 0,
+      y: parseInt(yInput.value, 10) || 0,
+      mode: scaleMode.value || "ratio",
+      ratio: Number.isFinite(parseFloat(scaleRatio.value)) ? Math.max(0.05, parseFloat(scaleRatio.value)) : 1.0,
+      w: Math.max(1, parseInt(targetWidth.value, 10) || 220),
+      h: Math.max(1, parseInt(targetHeight.value, 10) || 220),
+    };
+  }
+
+  function applyLayoutSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    if (Number.isFinite(Number(snap.x))) xInput.value = String(Math.round(Number(snap.x)));
+    if (Number.isFinite(Number(snap.y))) yInput.value = String(Math.round(Number(snap.y)));
+    if (["ratio", "width", "height", "box"].includes(snap.mode)) {
+      scaleMode.value = snap.mode;
+    }
+    if (Number.isFinite(Number(snap.ratio)) && Number(snap.ratio) >= 0.05) {
+      scaleRatio.value = Number(snap.ratio).toFixed(2).replace(/\.00$/, ".0");
+    }
+    if (Number.isFinite(Number(snap.w)) && Number(snap.w) >= 1) {
+      targetWidth.value = String(Math.round(Number(snap.w)));
+    }
+    if (Number.isFinite(Number(snap.h)) && Number(snap.h) >= 1) {
+      targetHeight.value = String(Math.round(Number(snap.h)));
+    }
+    syncScaleInputs();
+  }
+
+  function persistLayoutPreference() {
+    try {
+      localStorage.setItem(SAVED_LAYOUT_KEY, JSON.stringify(getCurrentLayoutSnapshot()));
+    } catch (_err) {}
+  }
+
+  function restoreLayoutPreference() {
+    try {
+      const raw = localStorage.getItem(SAVED_LAYOUT_KEY);
+      if (raw) {
+        applyLayoutSnapshot(JSON.parse(raw));
+      }
+    } catch (_err) {}
+  }
+
+  function parseLayoutMetaFromText(text) {
+    const lines = String(text || "").split(/\r?\n/);
+    for (let i = 0; i < Math.min(lines.length, 20); i++) {
+      const trimmed = lines[i].trim();
+      if (trimmed.startsWith(LAYOUT_META_PREFIX) && trimmed.endsWith("]")) {
+        const inner = trimmed.slice(LAYOUT_META_PREFIX.length, -1);
+        const snap = {};
+        for (const pair of inner.split(",")) {
+          const [k, v] = pair.split("=");
+          if (!k || v == null) continue;
+          const key = k.trim();
+          const val = v.trim();
+          if (key === "mode" && ["ratio", "width", "height", "box"].includes(val)) {
+            snap.mode = val;
+          } else if (["x", "y", "ratio", "w", "h"].includes(key) && Number.isFinite(Number(val))) {
+            snap[key] = Number(val);
+          }
+        }
+        return Object.keys(snap).length > 0 ? snap : null;
+      }
+    }
+    return null;
+  }
+
+  function formatLayoutMetaLine() {
+    const s = getCurrentLayoutSnapshot();
+    return `${LAYOUT_META_PREFIX}x=${s.x},y=${s.y},mode=${s.mode},ratio=${s.ratio},w=${s.w},h=${s.h}]`;
+  }
+
+  function hasAnyDirtyState() {
+    return Boolean(state.dirty.timeline || state.dirty.layout || state.dirty.output || state.isRendering);
+  }
+
+  function syncDirtyStateToDesktop() {
+    if (hasPywebviewApi() && typeof window.pywebview.api.set_dirty_state === "function") {
+      try {
+        window.pywebview.api.set_dirty_state({
+          timelineDirty: Boolean(state.dirty.timeline),
+          layoutDirty: Boolean(state.dirty.layout),
+          unsavedOutput: Boolean(state.dirty.output),
+          isRendering: Boolean(state.isRendering),
+        });
+      } catch (_err) {}
+    }
+  }
+
+  function setDirtyFlag(field, value) {
+    if (!(field in state.dirty)) return;
+    const next = Boolean(value);
+    if (state.dirty[field] !== next) {
+      state.dirty[field] = next;
+      syncDirtyStateToDesktop();
+    }
+  }
+
+  // === Timeline Cache Invalidation vs Undo Stack ===
+  function invalidateTimelineCache() {
+    state.timelineVersion += 1;
+    state.resolvedCache = null;
+    state.lastOverlayActiveKey = "";
+  }
+
+  function syncUndoMenuState() {
+    if (menuUndoItem) {
+      menuUndoItem.disabled = state.undoStack.length === 0;
+    }
+  }
+
+  function pushTimelineUndoSnapshot() {
+    const snapshot = {
+      timeline: state.timeline.map((e) => ({ ...e })),
+      queueCursor: state.queueCursor,
+      nextEntryId: state.nextEntryId,
+    };
+    state.undoStack.push(snapshot);
+    if (state.undoStack.length > MAX_UNDO_STEPS) {
+      state.undoStack.shift();
+    }
+    syncUndoMenuState();
+  }
+
+  function undoTimelineEdit() {
+    if (state.undoStack.length === 0) return false;
+    const prev = state.undoStack.pop();
+    state.timeline = prev.timeline.map((e) => ({ ...e }));
+    state.queueCursor = Math.min(prev.queueCursor, state.queueCodes.length);
+    state.nextEntryId = Math.max(state.nextEntryId, prev.nextEntryId || 1);
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
+    updateTapHud();
+    renderTimelineTable();
+    updateMissingCheck();
+    updateOverlayVisual(true);
+    syncUndoMenuState();
+    statusText.textContent = "已撤销上一步时间轴修改。";
+    return true;
+  }
+
+  // === Frameless Desktop Window Bridge ===
+  function syncWindowMaxUi(maximized) {
+    state.windowMaximized = Boolean(maximized);
+    document.body.classList.toggle("is-window-maximized", state.windowMaximized);
+    if (winMaxBtn) {
+      const maxIcon = winMaxBtn.querySelector(".icon-win-max");
+      const restoreIcon = winMaxBtn.querySelector(".icon-win-restore");
+      if (maxIcon) maxIcon.classList.toggle("hidden", state.windowMaximized);
+      if (restoreIcon) restoreIcon.classList.toggle("hidden", !state.windowMaximized);
+      winMaxBtn.title = state.windowMaximized ? "向下还原" : "最大化";
+      winMaxBtn.setAttribute("aria-label", state.windowMaximized ? "向下还原" : "最大化");
+    }
+  }
+
+  window.__gvmtctSyncMaxState = (maximized) => {
+    syncWindowMaxUi(maximized);
+  };
+
+  function isUnsavedDialogOpen() {
+    return Boolean(unsavedCloseDialog && !unsavedCloseDialog.classList.contains("hidden"));
+  }
+
+  function openUnsavedCloseDialog(actionType) {
+    if (!unsavedCloseDialog) return;
+    closeAllMenus();
+    closeSpeedMenu();
+    closeTlMoreMenu();
+    state.pendingExitAction = actionType;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    state.lastFocusedBeforeClose = prev && prev !== document.body && !prev.disabled ? prev : null;
+
+    const reasons = [];
+    if (state.isRendering) reasons.push("视频正在合成中，退出会立即中断导出任务。");
+    if (state.dirty.timeline) reasons.push("• 当前有未保存的时间轴修改");
+    if (state.dirty.layout) reasons.push("• 当前有未保存的贴图位置 / 缩放改动");
+    if (state.dirty.output) reasons.push("• 刚合成好的成品 MP4 尚未另存");
+
+    if (unsavedCloseTitle) {
+      unsavedCloseTitle.textContent = state.isRendering ? "正在合成视频，确认退出？" : "退出前是否保存？";
+    }
+    if (unsavedCloseMessage) {
+      unsavedCloseMessage.textContent = reasons.join("\n") || "当前存在未保存的改动。";
+    }
+    if (saveAndExitBtn) {
+      saveAndExitBtn.classList.toggle("hidden", Boolean(state.isRendering));
+    }
+    if (discardAndExitBtn) {
+      discardAndExitBtn.textContent = state.isRendering ? "中断合成并退出" : "不保存直接退出";
+    }
+
+    unsavedCloseDialog.classList.remove("hidden");
+    const focusTarget = !state.isRendering && saveAndExitBtn ? saveAndExitBtn : cancelExitBtn;
+    if (focusTarget) focusTarget.focus();
+  }
+
+  function closeUnsavedDialog() {
+    if (!unsavedCloseDialog) return;
+    const wasOpen = isUnsavedDialogOpen();
+    unsavedCloseDialog.classList.add("hidden");
+    state.pendingExitAction = null;
+    if (wasOpen && state.lastFocusedBeforeClose && document.body.contains(state.lastFocusedBeforeClose)) {
+      try {
+        state.lastFocusedBeforeClose.focus();
+      } catch (_err) {}
+    }
+    state.lastFocusedBeforeClose = null;
+  }
+
+  async function finalizeExitAction(actionType) {
+    if (actionType === "desktop") {
+      if (hasPywebviewApi() && typeof window.pywebview.api.window_close === "function") {
+        await window.pywebview.api.window_close(true);
+      }
+      return;
+    }
+    if (actionType === "shutdown") {
+      if (shutdownBtn) shutdownBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/shutdown", { method: "POST" });
+        if (resp.ok) {
+          clearPolling();
+          state.isRendering = false;
+          state.dirty.timeline = false;
+          state.dirty.layout = false;
+          state.dirty.output = false;
+          if (healthBadge) healthBadge.textContent = "后台服务已关闭";
+          statusText.textContent = "本地服务已安全关闭，现在可以直接关闭此浏览器标签页。";
+          syncRenderButtonPair("服务已关闭", "已关闭", true);
+        } else {
+          const data = await safeReadJson(resp);
+          showError(formatApiError(data, "关闭服务失败"));
+          if (shutdownBtn) shutdownBtn.disabled = false;
+        }
+      } catch (_err) {
+        statusText.textContent = "本地服务已关闭，现在可以直接关闭此浏览器标签页。";
+      }
+    }
+  }
+
+  function requestCloseFlow(actionType) {
+    if (!hasAnyDirtyState()) {
+      finalizeExitAction(actionType);
+      return;
+    }
+    openUnsavedCloseDialog(actionType);
+  }
+
+  window.__gvmtctRequestClose = () => {
+    requestCloseFlow("desktop");
+  };
+
+  function setupDesktopWindowChrome() {
+    if (state.desktopWired || !hasPywebviewApi()) return;
+    const api = window.pywebview.api;
+    if (typeof api.window_minimize !== "function") return;
+    state.desktopWired = true;
+    document.body.classList.add("is-desktop-window");
+    if (windowControls) windowControls.classList.remove("hidden");
+    if (windowResizeGrips) windowResizeGrips.classList.remove("hidden");
+
+    if (typeof api.window_is_maximized === "function") {
+      Promise.resolve(api.window_is_maximized())
+        .then((res) => {
+          if (res && typeof res.maximized === "boolean") syncWindowMaxUi(res.maximized);
+        })
+        .catch(() => {});
+    }
+    syncDirtyStateToDesktop();
+
+    for (const region of document.querySelectorAll(".topbar-drag-region")) {
+      region.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || e.detail !== 1) return;
+        if (e.target.closest("button, input, select, .ps-menu-root")) return;
+        const ratioX = Math.max(0.05, Math.min(0.95, e.clientX / Math.max(1, window.innerWidth)));
+        if (typeof api.window_start_drag === "function") {
+          api.window_start_drag(ratioX);
+        }
+      });
+      region.addEventListener("dblclick", (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest("button, input, select, .ps-menu-root")) return;
+        if (typeof api.window_toggle_maximize === "function") {
+          Promise.resolve(api.window_toggle_maximize())
+            .then((res) => {
+              if (res && typeof res.maximized === "boolean") syncWindowMaxUi(res.maximized);
+            })
+            .catch(() => {});
+        }
+      });
+    }
+
+    if (winMinBtn) {
+      winMinBtn.addEventListener("click", () => {
+        winMinBtn.blur();
+        api.window_minimize();
+      });
+    }
+    if (winMaxBtn) {
+      winMaxBtn.addEventListener("click", () => {
+        winMaxBtn.blur();
+        if (typeof api.window_toggle_maximize === "function") {
+          Promise.resolve(api.window_toggle_maximize())
+            .then((res) => {
+              if (res && typeof res.maximized === "boolean") syncWindowMaxUi(res.maximized);
+            })
+            .catch(() => {});
+        }
+      });
+    }
+    if (winCloseBtn) {
+      winCloseBtn.addEventListener("click", () => {
+        winCloseBtn.blur();
+        requestCloseFlow("desktop");
+      });
+    }
+    if (windowResizeGrips) {
+      for (const grip of windowResizeGrips.querySelectorAll(".win-grip[data-edge]")) {
+        grip.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          if (typeof api.window_start_resize === "function") {
+            api.window_start_resize(grip.dataset.edge);
+          }
+        });
+      }
+    }
+  }
+
+  window.addEventListener("pywebviewready", setupDesktopWindowChrome);
+  window.addEventListener("beforeunload", (e) => {
+    if (hasAnyDirtyState()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  // === Dialog Helpers ===
+  function getFocusableIn(container) {
+    if (!container) return [];
     return Array.from(
-      exportDialog.querySelectorAll('button:not(:disabled), [href], video[controls], input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+      container.querySelectorAll(
+        'button:not(:disabled), [href], video[controls], input:not(:disabled), [tabindex]:not([tabindex="-1"])'
+      )
     ).filter((el) => el.offsetParent !== null);
+  }
+
+  function isExportDialogOpen() {
+    return Boolean(exportDialog && !exportDialog.classList.contains("hidden"));
+  }
+
+  function isHelpDialogOpen() {
+    return Boolean(helpDialog && !helpDialog.classList.contains("hidden"));
   }
 
   function openExportDialog() {
     if (!exportDialog) return;
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    state.lastFocusedBeforeModal =
-      prev && prev !== document.body && !prev.disabled ? prev : null;
+    state.lastFocusedBeforeModal = prev && prev !== document.body && !prev.disabled ? prev : null;
     exportDialog.classList.remove("hidden");
-    if (closeExportDialogBtn) {
-      closeExportDialogBtn.focus();
-    }
+    if (closeExportDialogBtn) closeExportDialogBtn.focus();
   }
 
   function closeExportDialog() {
     if (!exportDialog) return;
     const wasOpen = isExportDialogOpen();
     exportDialog.classList.add("hidden");
-    if (previewVideo && !previewVideo.paused) {
-      previewVideo.pause();
-    }
+    if (previewVideo && !previewVideo.paused) previewVideo.pause();
     if (wasOpen) {
       const target =
         state.lastFocusedBeforeModal &&
@@ -363,21 +773,7 @@
     state.lastFocusedBeforeModal = null;
   }
 
-  function isExportDialogOpen() {
-    return Boolean(exportDialog && !exportDialog.classList.contains("hidden"));
-  }
-
-  function isHelpDialogOpen() {
-    return Boolean(helpDialog && !helpDialog.classList.contains("hidden"));
-  }
-
-  function getFocusableIn(container) {
-    if (!container) return [];
-    return Array.from(
-      container.querySelectorAll('button:not(:disabled), [href], video[controls], input:not(:disabled), [tabindex]:not([tabindex="-1"])')
-    ).filter((el) => el.offsetParent !== null);
-  }
-
+  // === Menus ===
   function closeAllMenus() {
     state.openMenuId = null;
     if (!appMenubar) return;
@@ -408,6 +804,7 @@
     if (menuViewOutputItem) {
       menuViewOutputItem.disabled = !state.lastCompletedJobId;
     }
+    syncUndoMenuState();
   }
 
   function openMenu(menuId) {
@@ -492,57 +889,59 @@
       meta.append(title, sub);
       hero.append(img, meta);
       helpDialogBody.appendChild(hero);
-      addPara("按时间轴（.srt / .lrc / .txt）将静态图与循环 GIF 透明叠加到 MP4 视频，提供单键空格打轴、可视化轨道、监视器拖拽缩放与多素材包一键换肤。", true);
+      addPara("按时间轴（.srt / .lrc / .txt）将静态图与循环 GIF 透明叠加到 MP4 视频，支持整文件夹图片自动识别、监视器拖拽缩放与手动打轴兜底。", true);
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
         ["渲染架构", "单条 RGBA 管道 + 单次 FFmpeg overlay"],
         ["输出编码", "libx264 + yuv420p + faststart（MP4）"],
         ["对齐基准", "贴图统一左上角 (0, 0) 对齐"],
-        ["运行模式", hasPywebviewApi() ? "桌面窗口模式 (pywebview)" : "本地浏览器模式"],
+        ["运行模式", hasPywebviewApi() ? "无边框桌面窗口模式 (pywebview)" : "本地浏览器模式"],
       ]);
     } else if (topic === "tutorial") {
       helpDialogTitle.textContent = "实操教程";
       addPara("只需 5 步即可完成一条视频贴图合成：", true);
       appendStepsList(helpDialogBody, [
-        ["1. 打开源视频：", "点击顶部「文件(F) → 打开源视频(O)...」，或直接把视频文件拖进中间黑色画面区域。"],
-        ["2. 准备素材包：", "在左栏「素材库」选择已有素材包，或点「+」新建素材包 / 上传临时图片。"],
-        ["3. 摆好贴图位置：", "直接拖动画面上的贴图框调整位置，拉右下角白芯手柄等比缩放（拖动时才会浮出坐标牌）。"],
-        ["4. 生成时间轴：", "切到左栏「时间轴来源」——用「空格打轴」边播边敲空格，或在「导入文件」直接载入 .srt / .lrc / .txt；之后可在底部轨道缩放查看，双击或按 F2 进列表微调。"],
-        ["5. 一键合成出片：", "点击右上角「开始合成视频」，完成后会弹出成品预览窗，点击「保存 / 下载成品 MP4」。换一套皮肤只需切换素材包再点右上角重新导出，无需重传视频。"],
+        ["1. 打开源视频：", "点击顶部「文件(F) → 打开源视频(O)...」，或直接把视频拖进中间画面（后台会自动缓存，换文件夹不用重传）。"],
+        ["2. 导入图片素材：", "在左栏「图片素材」点文件夹图标直接选整套图片文件夹（含子目录自动识别）；增删改图片后点刷新图标；补单张缺图点 ＋ 或直接拖入。"],
+        ["3. 摆好贴图位置：", "直接拖动画面上的贴图框调整位置，拉右下角白芯手柄等比缩放（拖动时才显示坐标）。"],
+        ["4. 导入或微调时间轴：", "左栏「时间轴来源」默认「导入文件」载入 .srt / .lrc / .txt；若没有自动标注文件，切到「手动打轴」按空格记录时间点。底部轨道支持缩放与双击/F2 编辑。"],
+        ["5. 合成导出：", "点击右栏「开始合成视频」或按 Ctrl+E，完成后自动弹出预览窗，点击「保存 / 下载成品 MP4」。换整套风格只需改选另一个文件夹再点导出！"],
       ]);
     } else if (topic === "shortcuts") {
       helpDialogTitle.textContent = "功能与快捷键";
       appendKvTable(helpDialogBody, [
-        ["Space（打轴模式）", "按清单顺序打下当前时间点"],
-        ["C（打轴模式）", "插入清屏留白（不消耗清单编码）"],
-        ["Backspace / Ctrl+Z", "撤回上一条打轴记录"],
-        ["Space（导入模式）", "播放 / 暂停源视频"],
-        ["Tab / Enter", "聚焦并跳转到时间轴片段起点"],
-        ["F2（聚焦片段）", "切换到列表视图并编辑该行编码"],
+        ["Ctrl + S", "保存时间轴与贴图排版（二次静默覆写原文件）"],
+        ["Ctrl + Shift + S", "时间轴另存为（.lrc / .srt）"],
+        ["Ctrl + E", "开始合成视频 / 导出 MP4"],
+        ["Ctrl + Z", "撤销最近一步时间轴修改（最多 20 步）"],
+        ["Space（默认导入模式）", "播放 / 暂停源视频"],
+        ["Space / C / Backspace（手动打轴）", "打下一拍 / 清屏留白 / 撤回上一拍"],
+        ["Tab / Enter / F2（轨道片段）", "聚焦 / 跳转起点 / 切列表编辑编码"],
         ["Ctrl + 滚轮", "在鼠标位置缩放时间轴轨道"],
         ["Alt + F / E / V / H", "打开顶部对应菜单栏"],
         ["Esc", "关闭当前弹窗或菜单"],
       ]);
-      addNote("在文本框、输入框或下拉框里打字时，快捷键会自动让位，不会误触。");
-    } else if (topic === "pack-spec") {
+      addNote("在文本框、输入框或下拉框里打字时，Ctrl+Z 与空格等编辑键会自动让位，不会误触；Ctrl+S / Ctrl+Shift+S / Ctrl+E 随时生效。");
+    } else if (topic === "naming-spec") {
       helpDialogTitle.textContent = "编码匹配与命名规则";
       addPara("GVMTCT 使用通用的「编码 ↔ 文件名」一一对应规则，不做曲谱或听音解析：", true);
       appendStepsList(helpDialogBody, [
-        ["文件名即编码：", "把图片命名为 A1.png、PULSE.gif，就能自动匹配时间轴里的编码 A1、PULSE（不区分大小写）。"],
-        ["安全字符校验：", "编码不能包含路径符号（如 /、\\、:、..）。"],
-        ["清屏关键词：", "时间轴中留空，或写 -、空、清屏、clear、none、blank，都表示让贴图暂时消失（不会误报缺图）。"],
+        ["文件名即编码：", "把图片命名为 A1.png、PULSE.gif，即可自动匹配时间轴里的编码 A1、PULSE（不区分大小写）。"],
+        ["子文件夹自动识别：", "导入整文件夹时会安全递归最多 5 层、最多 1000 张图片，自动跳过隐藏目录与软链。"],
+        ["清屏关键词：", "时间轴留空，或写 -、空、清屏、clear、none、blank，都表示让贴图暂时消失（不会误报缺图）。"],
         ["缺图安全容错：", "找不到对应图片的编码只会在轨道标红提示并留白，不会中断视频合成。"],
       ]);
-    } else if (topic === "pack-priority") {
+    } else if (topic === "naming-priority") {
       helpDialogTitle.textContent = "同编码多格式优先级";
-      addPara("同一个素材包文件夹内，如果同一个编码同时存在多种图片格式，系统固定按以下优先级选用：", true);
+      addPara("导入的文件夹内若出现相同编码，系统严格按「目录深浅 → 图片格式」两级规则选用：", true);
       appendKvTable(helpDialogBody, [
-        ["第 1 优先", ".gif（循环动图，按取模时间确定性重播）"],
-        ["第 2 优先", ".png（推荐无损透明静图）"],
-        ["第 3 优先", ".webp（动图 WebP 仅取首帧并告警）"],
-        ["第 4–5 优先", ".jpg / .jpeg（按 EXIF 方向自动旋正）"],
+        ["目录层级优先", "外层根目录图片绝对优先于深层子目录（防止旧备份盖掉新图）"],
+        ["同层第 1 优先", ".gif（循环动图，按取模时间确定性重播）"],
+        ["同层第 2 优先", ".png（推荐无损透明静图）"],
+        ["同层第 3 优先", ".webp（动图 WebP 仅取首帧并告警）"],
+        ["同层第 4–5 优先", ".jpg / .jpeg（按 EXIF 方向自动旋正）"],
       ]);
-      addNote("提示：在程序里新建同名素材包覆盖图片时，旧扩展名文件会被自动清理，避免旧图压住新图。");
+      addNote("提示：通过 ＋ 手动添加的图片永远优先覆盖文件夹内的同名编码，并自动解除之前点 × 的单张排除。");
     } else if (topic === "sysinfo" || topic === "ffmpeg") {
       helpDialogTitle.textContent = topic === "ffmpeg" ? "FFmpeg 环境检测" : "系统信息";
       const h = state.healthData;
@@ -551,7 +950,6 @@
       const srcLabel = FFMPEG_SOURCE_LABELS[ff.source] || (ff.source || "未检测到");
       const probeSrc = (FFMPEG_SOURCE_LABELS[fp.source] || (fp.source || "未检测到")).replace("FFmpeg", "FFprobe");
       const modeLabel = h && h.mode === "packaged" ? "便携桌面版" : "本地开发模式";
-      const curPackDir = (h && h.packs_dir) || (packsDirHint && packsDirHint.title ? packsDirHint.title.split("（")[0] : "packs/");
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
         ["运行形态", modeLabel],
@@ -560,14 +958,13 @@
         ["FFmpeg 状态", ff.available ? `可用（${srcLabel}）` : "缺失"],
         ["FFprobe 状态", fp.available ? `可用（${probeSrc}）` : "缺失"],
         ["临时工作目录", (h && h.work_root) || "—"],
-        ["素材包目录", curPackDir],
         ["当前源视频", state.sourceFile ? `${state.sourceFile.name} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
-        ["浏览器视口", `${window.innerWidth} × ${window.innerHeight}`],
+        ["窗口视口", `${window.innerWidth} × ${window.innerHeight}`],
       ]);
       if (topic === "ffmpeg") {
         addNote(
           h && h.pipeline_ready
-            ? "FFmpeg 与 FFprobe 均已就绪，可以正常探测视频信息并合成输出。"
+            ? "FFmpeg 与 FFprobe 均已就绪（Windows 下已隐藏命令行黑框）。"
             : "缺少内置组件：请保持完整程序文件夹，不要把 GVMTCT.exe 单独拖到桌面运行。"
         );
       }
@@ -584,9 +981,9 @@
       helpDialogTitle.textContent = "GVMTCT 帮助";
       addPara("GVMTCT（通用视频素材贴图合成工具）是一款面向本地使用的轻量视频贴图合成工作台。", true);
       appendStepsList(helpDialogBody, [
-        ["顶栏菜单：", "「文件(F)」负责打开视频、导入导出时间轴与管理素材包；「编辑(E)」提供打轴与清空操作；「视图(V)」控制深浅主题、双视图与缩放；「帮助(H)」提供教程、环境检测与软件信息。"],
-        ["免重传换肤：", "视频选好后会在后台缓存，切素材包或改坐标点右上角即可秒速重新导出。"],
-        ["小窗口适配：", "窗口窄于 1100px 时右栏自动折叠到画面下方，点击摘要条展开；底部次要操作自动收进「更多 ▾」。"],
+        ["无边框一体化顶栏：", "「文件(F)」打开视频、导入素材文件夹、保存与合成；「编辑(E)」撤销与打轴；「视图(V)」主题与轨道切换；「帮助(H)」教程与环境检测。"],
+        ["免重传换图：", "视频选好后会在后台缓存，改选另一个图片文件夹点合成即可秒速重新导出。"],
+        ["窄屏自适应：", "窗口窄于 1100px 时右栏自动折叠到画面下方，摘要横条右侧仍保留紧凑「开始合成」按钮。"],
       ]);
     }
 
@@ -612,33 +1009,38 @@
       if (videoInput) videoInput.click();
     } else if (cmd === "import-timeline") {
       setLeftTab("source");
-      const fileTabBtn = timelineModeTabs && timelineModeTabs.querySelector('button[data-mode="file"]');
-      if (fileTabBtn) fileTabBtn.click();
+      setTimelineMode("file");
       if (srtFileInput) srtFileInput.click();
     } else if (cmd === "import-queue") {
       setLeftTab("source");
-      const tapTabBtn = timelineModeTabs && timelineModeTabs.querySelector('button[data-mode="tap"]');
-      if (tapTabBtn) tapTabBtn.click();
+      setTimelineMode("tap");
       if (queueFileInput) queueFileInput.click();
-    } else if (cmd === "new-pack") {
+    } else if (cmd === "import-folder") {
       setLeftTab("assets");
-      const packTabBtn = assetSourceTabs && assetSourceTabs.querySelector('button[data-source="pack"]');
-      if (packTabBtn) packTabBtn.click();
-      if (newPackBox) newPackBox.classList.remove("hidden");
-      if (newPackName) newPackName.focus();
-    } else if (cmd === "open-packs-dir") {
-      if (openPacksDirBtn) openPacksDirBtn.click();
-    } else if (cmd === "refresh-packs") {
-      loadPacks(state.selectedPack);
+      triggerImportFolder();
+    } else if (cmd === "add-assets") {
+      setLeftTab("assets");
+      if (assetsInput) assetsInput.click();
+    } else if (cmd === "refresh-assets") {
+      setLeftTab("assets");
+      refreshAssetFolder();
+    } else if (cmd === "save-project") {
+      handleQuickSave(false);
+    } else if (cmd === "save-project-as") {
+      handleQuickSave(true);
     } else if (cmd === "export-lrc") {
       if (exportLrcBtn) exportLrcBtn.click();
     } else if (cmd === "export-srt") {
       if (exportSrtBtn) exportSrtBtn.click();
     } else if (cmd === "start-render") {
-      if (renderBtn && !renderBtn.disabled) renderBtn.click();
+      triggerStartRender();
+    } else if (cmd === "undo-timeline") {
+      undoTimelineEdit();
     } else if (cmd === "stamp-next") {
+      setTimelineMode("tap");
       stampNextCode();
     } else if (cmd === "stamp-clear") {
+      setTimelineMode("tap");
       stampClearPoint();
     } else if (cmd === "undo-stamp") {
       undoLastStamp();
@@ -698,6 +1100,20 @@
     }
   }
 
+  function setTimelineMode(mode) {
+    const next = mode === "tap" ? "tap" : "file";
+    state.timelineMode = next;
+    if (timelineModeTabs) {
+      for (const b of timelineModeTabs.querySelectorAll("button[data-mode]")) {
+        b.classList.toggle("active", b.dataset.mode === next);
+      }
+    }
+    if (tapPanel) tapPanel.classList.toggle("hidden", next !== "tap");
+    if (filePanel) filePanel.classList.toggle("hidden", next !== "file");
+    if (tapControlsWrap) tapControlsWrap.classList.toggle("hidden", next !== "tap");
+    updateTapHud();
+  }
+
   function setInspectorOpen(open, persist = true) {
     const next = Boolean(open);
     state.inspectorOpen = next;
@@ -721,6 +1137,12 @@
     if (videoStage) videoStage.classList.toggle("is-playing", isPlaying);
   }
 
+  function getActiveFolderDisplayName() {
+    if (state.desktopFolderId && state.desktopFolderName) return state.desktopFolderName;
+    if (state.browserFolderName) return state.browserFolderName;
+    return "";
+  }
+
   function updateOutputSummary() {
     if (sumVideo) {
       if (state.videoWidth > 0 && state.videoHeight > 0 && state.videoDurationMs > 0) {
@@ -735,10 +1157,14 @@
       sumTimeline.textContent = `${state.timeline.length} 条`;
     }
     if (sumAssets) {
-      if (state.assetSource === "pack") {
-        sumAssets.textContent = state.selectedPack ? `${state.selectedPack} (${state.previewAssetMap.size})` : "未选素材包";
+      const count = state.previewAssetMap.size;
+      const folderName = getActiveFolderDisplayName();
+      if (folderName) {
+        sumAssets.textContent = `${folderName} (${count})`;
+      } else if (count > 0) {
+        sumAssets.textContent = `图片素材 (${count})`;
       } else {
-        sumAssets.textContent = `临时图片 (${state.previewAssetMap.size})`;
+        sumAssets.textContent = "未导入";
       }
     }
     if (sumMissing) {
@@ -775,24 +1201,169 @@
     }
   }
 
-  function hasPywebviewApi() {
-    return Boolean(window.pywebview && window.pywebview.api);
+  // === Unified Save / Export Flows ===
+  async function saveOutputVideo() {
+    if (!state.lastCompletedJobId) return { saved: false, skipped: true };
+    if (hasPywebviewApi() && typeof window.pywebview.api.save_job_output === "function") {
+      try {
+        const res = await window.pywebview.api.save_job_output(state.lastCompletedJobId);
+        if (res && res.saved) {
+          setDirtyFlag("output", false);
+          statusText.textContent = `成品已保存到：${res.path}`;
+          return { saved: true };
+        }
+        if (res && res.cancelled) return { saved: false, cancelled: true };
+        if (res && res.error) showError(res.error);
+        return { saved: false };
+      } catch (err) {
+        showError(`保存失败：${err.message}`);
+        return { saved: false };
+      }
+    }
+    downloadLink.click();
+    setDirtyFlag("output", false);
+    statusText.textContent = "已触发成品 MP4 下载。";
+    return { saved: true };
   }
 
-  async function saveTextDownload(filename, content) {
+  function serializeTimelineAsLrc(includeLayoutMeta = true) {
+    const resolved = getResolvedTimeline();
+    const totalDur =
+      state.videoDurationMs ||
+      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
+    const lines = [];
+    if (includeLayoutMeta) {
+      lines.push(formatLayoutMetaLine());
+    }
+    for (let i = 0; i < resolved.length; i++) {
+      const ev = resolved[i];
+      lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
+      if (ev.code && ev.endMs != null) {
+        const next = resolved[i + 1];
+        const needsClearBeforeNext = next && ev.endMs < next.startMs;
+        const needsClearAtTail = !next && (totalDur == null || ev.endMs < totalDur);
+        if (needsClearBeforeNext || needsClearAtTail) {
+          lines.push(`${formatLrcTag(ev.endMs)}`);
+        }
+      }
+    }
+    return lines.join("\n") + (lines.length ? "\n" : "");
+  }
+
+  function serializeTimelineAsSrt() {
+    const resolved = getResolvedTimeline();
+    const blocks = [];
+    let num = 1;
+    for (const ev of resolved) {
+      if (!ev.code) continue;
+      const endMs = ev.computedEndMs != null ? ev.computedEndMs : ev.startMs + 1000;
+      if (endMs <= ev.startMs) continue;
+      blocks.push(`${num}\n${formatSrtTime(ev.startMs)} --> ${formatSrtTime(endMs)}\n${ev.code}`);
+      num += 1;
+    }
+    return blocks.join("\n\n") + (blocks.length ? "\n" : "");
+  }
+
+  function serializeTimelineForBackend() {
+    const resolved = getResolvedTimeline();
+    const lines = [];
+    for (const ev of resolved) {
+      if (ev.endMs != null && ev.endMs > ev.startMs) {
+        lines.push(`${formatSrtTime(ev.startMs)} --> ${formatSrtTime(ev.endMs)}\n${ev.code}\n`);
+      } else {
+        lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
+      }
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  async function saveTimelineToFile({ forceDialog = false, preferredExt = null } = {}) {
+    const ext = preferredExt || state.preferredSaveFormat || "lrc";
+    const filename = `timeline.${ext}`;
+    const lrcContent = serializeTimelineAsLrc(true);
+    const srtContent = serializeTimelineAsSrt();
+
+    // Desktop path: silent overwrite on Ctrl+S if already saved via dialog; choose content by final suffix
     if (hasPywebviewApi() && typeof window.pywebview.api.save_text_file === "function") {
       try {
-        const res = await window.pywebview.api.save_text_file(filename, content);
-        if (res && res.saved) {
-          statusText.textContent = `已保存到：${res.path}`;
-        } else if (res && res.error) {
-          showError(res.error);
+        if (!forceDialog && typeof window.pywebview.api.save_text_to_saved_path === "function") {
+          const quick = await window.pywebview.api.save_text_to_saved_path(lrcContent, srtContent);
+          if (quick && quick.saved) {
+            if (quick.format === "srt" || quick.format === "lrc") {
+              state.preferredSaveFormat = quick.format;
+            }
+            persistLayoutPreference();
+            setDirtyFlag("timeline", false);
+            setDirtyFlag("layout", false);
+            statusText.textContent = `已保存：${quick.path}`;
+            return { saved: true };
+          }
+          if (quick && quick.error) {
+            showError(quick.error);
+            return { saved: false };
+          }
         }
+        const res = await window.pywebview.api.save_text_file(filename, lrcContent, srtContent);
+        if (res && res.saved) {
+          if (res.format === "srt" || res.format === "lrc") {
+            state.preferredSaveFormat = res.format;
+          }
+          persistLayoutPreference();
+          setDirtyFlag("timeline", false);
+          setDirtyFlag("layout", false);
+          statusText.textContent = `已保存到：${res.path}`;
+          return { saved: true };
+        }
+        if (res && res.cancelled) return { saved: false, cancelled: true };
+        if (res && res.error) showError(res.error);
+        return { saved: false };
       } catch (err) {
         showError(`导出保存失败：${err && err.message ? err.message : err}`);
+        return { saved: false };
       }
-      return;
     }
+
+    // Browser path: prefer File System Access API for in-place overwrite on subsequent Ctrl+S
+    if (typeof window.showSaveFilePicker === "function") {
+      try {
+        let handle = forceDialog ? null : state.browserSaveHandle;
+        if (!handle) {
+          handle = await window.showSaveFilePicker({
+            suggestedName: filename,
+            types:
+              ext === "srt"
+                ? [
+                    { description: "SRT 双时间戳时间轴", accept: { "text/plain": [".srt"] } },
+                    { description: "LRC 单时间戳时间轴", accept: { "text/plain": [".lrc"] } },
+                  ]
+                : [
+                    { description: "LRC 单时间戳时间轴", accept: { "text/plain": [".lrc"] } },
+                    { description: "SRT 双时间戳时间轴", accept: { "text/plain": [".srt"] } },
+                  ],
+          });
+          state.browserSaveHandle = handle;
+        }
+        const chosenExt = fileExt(handle.name) === ".srt" ? "srt" : "lrc";
+        state.preferredSaveFormat = chosenExt;
+        const content = chosenExt === "srt" ? srtContent : lrcContent;
+        const writable = await handle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        persistLayoutPreference();
+        setDirtyFlag("timeline", false);
+        setDirtyFlag("layout", false);
+        statusText.textContent = `已保存到：${handle.name}`;
+        return { saved: true };
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          return { saved: false, cancelled: true };
+        }
+        state.browserSaveHandle = null;
+      }
+    }
+
+    // Fallback download
+    const content = ext === "srt" ? srtContent : lrcContent;
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -802,32 +1373,50 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    persistLayoutPreference();
+    setDirtyFlag("timeline", false);
+    setDirtyFlag("layout", false);
+    statusText.textContent = `已导出 ${filename}（排版已记住）。`;
+    return { saved: true };
   }
 
-  // === Health & Packs ===
-  const FFMPEG_SOURCE_LABELS = {
-    bundled: "内置便携 FFmpeg",
-    project_bin: "项目本地 FFmpeg",
-    env_override: "自定义路径 FFmpeg",
-    system_path: "系统环境 FFmpeg",
-  };
+  async function handleQuickSave(forceDialog = false) {
+    hideError();
+    if (!forceDialog) {
+      // No timeline edits, only unsaved MP4 -> save MP4 directly
+      if (!state.dirty.timeline && !state.dirty.layout && state.dirty.output) {
+        return saveOutputVideo();
+      }
+      // Empty timeline with only layout edits -> save local layout preference without error
+      if (state.timeline.length === 0 && state.dirty.layout) {
+        persistLayoutPreference();
+        setDirtyFlag("layout", false);
+        statusText.textContent = "已保存贴图位置与缩放设置（下次打开自动恢复）。";
+        return { saved: true };
+      }
+      if (state.timeline.length === 0 && !state.dirty.timeline) {
+        persistLayoutPreference();
+        setDirtyFlag("layout", false);
+        statusText.textContent = "当前没有需要保存的时间轴改动。";
+        return { saved: true };
+      }
+    }
+    if (state.timeline.length === 0) {
+      showError("时间表为空，暂时无法另存为时间轴文件。");
+      return { saved: false };
+    }
+    return saveTimelineToFile({ forceDialog });
+  }
 
+  // === Health & Browser Shutdown ===
   function closeSpeedMenu() {
-    if (speedGroup) {
-      speedGroup.classList.add("hidden");
-    }
-    if (speedMenuBtn) {
-      speedMenuBtn.setAttribute("aria-expanded", "false");
-    }
+    if (speedGroup) speedGroup.classList.add("hidden");
+    if (speedMenuBtn) speedMenuBtn.setAttribute("aria-expanded", "false");
   }
 
   function closeTlMoreMenu() {
-    if (tlMorePop) {
-      tlMorePop.classList.remove("is-open");
-    }
-    if (tlMoreBtn) {
-      tlMoreBtn.setAttribute("aria-expanded", "false");
-    }
+    if (tlMorePop) tlMorePop.classList.remove("is-open");
+    if (tlMoreBtn) tlMoreBtn.setAttribute("aria-expanded", "false");
   }
 
   async function refreshHealth() {
@@ -844,138 +1433,69 @@
           healthBadge.className = "hidden";
         }
       } else {
-        if (healthBadge) {
-          healthBadge.textContent = "缺少 FFmpeg / FFprobe";
-        }
+        if (healthBadge) healthBadge.textContent = "缺少 FFmpeg / FFprobe";
         showError("未检测到 FFmpeg / FFprobe，暂时无法合成视频（可在「帮助 → FFmpeg 环境检测」查看详情）。");
       }
-      if (shutdownBtn) {
-        shutdownBtn.classList.toggle("hidden", !data.can_shutdown);
-      }
-      if (shutdownMenuSep) {
-        shutdownMenuSep.classList.toggle("hidden", !data.can_shutdown);
-      }
+      if (shutdownBtn) shutdownBtn.classList.toggle("hidden", !data.can_shutdown);
+      if (shutdownMenuSep) shutdownMenuSep.classList.toggle("hidden", !data.can_shutdown);
     } catch (_err) {
       state.healthData = null;
-      if (healthBadge) {
-        healthBadge.textContent = "无法连接本地服务";
-      }
+      if (healthBadge) healthBadge.textContent = "无法连接本地服务";
     }
   }
 
   if (shutdownBtn) {
-    shutdownBtn.addEventListener("click", async () => {
-      if (!window.confirm("确定要关闭本地后台服务并退出程序吗？正在进行的合成任务会被中断。")) return;
-      shutdownBtn.disabled = true;
+    shutdownBtn.addEventListener("click", () => {
+      closeAllMenus();
+      requestCloseFlow("shutdown");
+    });
+  }
+
+  if (saveAndExitBtn) {
+    saveAndExitBtn.addEventListener("click", async () => {
+      const action = state.pendingExitAction;
+      if (!action) return;
+      saveAndExitBtn.disabled = true;
       try {
-        const resp = await fetch("/api/shutdown", { method: "POST" });
-        if (resp.ok) {
-          clearPolling();
-          healthBadge.textContent = "后台服务已关闭";
-          healthBadge.className = "badge badge-warn";
-          statusText.textContent = "本地服务已安全关闭，现在可以直接关闭此浏览器标签页。";
-          renderBtn.disabled = true;
-        } else {
-          const data = await safeReadJson(resp);
-          showError(formatApiError(data, "关闭服务失败"));
-          shutdownBtn.disabled = false;
+        if (state.dirty.timeline) {
+          const r = state.timeline.length > 0
+            ? await saveTimelineToFile({ forceDialog: false })
+            : (persistLayoutPreference(), setDirtyFlag("timeline", false), setDirtyFlag("layout", false), { saved: true });
+          if (!r || !r.saved) return;
+        } else if (state.dirty.layout) {
+          persistLayoutPreference();
+          setDirtyFlag("layout", false);
         }
-      } catch (_err) {
-        healthBadge.textContent = "后台服务已关闭";
-        healthBadge.className = "badge badge-warn";
-        statusText.textContent = "本地服务已关闭，现在可以关闭此浏览器标签页。";
+        if (state.dirty.output) {
+          const r2 = await saveOutputVideo();
+          if (!r2 || !r2.saved) return;
+        }
+        closeUnsavedDialog();
+        await finalizeExitAction(action);
+      } finally {
+        saveAndExitBtn.disabled = false;
       }
     });
   }
 
-  async function loadPacks(preferredName = null) {
-    try {
-      const resp = await fetch("/api/packs");
-      const data = await safeReadJson(resp);
-      state.packs = Array.isArray(data.packs) ? data.packs : [];
-      const dirText = data.packs_dir || "packs/";
-      packsDirHint.textContent = "packs 目录";
-      packsDirHint.title = `${dirText}（把素材文件夹拖进去点刷新即可）`;
-
-      packSelect.innerHTML = "";
-      if (state.packs.length === 0) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "（暂无素材包）";
-        packSelect.appendChild(opt);
-        state.selectedPack = "";
-      } else {
-        for (const pack of state.packs) {
-          const opt = document.createElement("option");
-          opt.value = pack.name;
-          opt.textContent = `${pack.name} (${pack.asset_count})`;
-          packSelect.appendChild(opt);
-        }
-        const target =
-          preferredName && state.packs.some((p) => p.name === preferredName)
-            ? preferredName
-            : state.packs.some((p) => p.name === state.selectedPack)
-              ? state.selectedPack
-              : state.packs[0].name;
-        packSelect.value = target;
-        state.selectedPack = target;
-      }
-
-      await rebuildPreviewAssetMap();
-      renderPackChips();
-      updateMissingCheck();
-      scheduleTrackRender();
-      updateOverlayVisual(true);
-      updateRenderButtonLabel();
-      updateOutputSummary();
-    } catch (err) {
-      packsDirHint.textContent = `读取素材包失败：${err.message}`;
-    }
+  if (discardAndExitBtn) {
+    discardAndExitBtn.addEventListener("click", async () => {
+      const action = state.pendingExitAction;
+      closeUnsavedDialog();
+      if (action) await finalizeExitAction(action);
+    });
   }
 
-  function renderPackChips() {
-    packCodesBox.innerHTML = "";
-    const pack = state.packs.find((p) => p.name === state.selectedPack);
-    if (!pack || !pack.codes || pack.codes.length === 0) {
-      const empty = document.createElement("span");
-      empty.className = "hint";
-      empty.textContent = "当前素材包为空";
-      packCodesBox.appendChild(empty);
-      return;
-    }
-    for (const code of pack.codes) {
-      const filename = pack.code_to_filename[code] || "";
-      const assetMeta = state.previewAssetMap.get(normCode(code));
-      const tile = document.createElement("div");
-      tile.className = "asset-tile";
-      tile.title = filename ? `${code} (${filename})` : code;
-
-      const thumbBox = document.createElement("div");
-      thumbBox.className = "asset-thumb-box";
-      if (assetMeta && assetMeta.url) {
-        const img = document.createElement("img");
-        img.src = assetMeta.url;
-        img.alt = code;
-        img.loading = "lazy";
-        thumbBox.appendChild(img);
-      }
-
-      if (filename.toLowerCase().endsWith(".gif")) {
-        const gifTag = document.createElement("span");
-        gifTag.className = "asset-gif-tag";
-        gifTag.textContent = "GIF";
-        tile.appendChild(gifTag);
-      }
-
-      const label = document.createElement("span");
-      label.className = "asset-tile-code";
-      label.textContent = code;
-
-      tile.append(thumbBox, label);
-      packCodesBox.appendChild(tile);
-    }
+  if (cancelExitBtn) {
+    cancelExitBtn.addEventListener("click", closeUnsavedDialog);
+  }
+  if (unsavedCloseDialog) {
+    unsavedCloseDialog.addEventListener("click", (e) => {
+      if (e.target === unsavedCloseDialog) closeUnsavedDialog();
+    });
   }
 
+  // === Asset Library: Unified Folder + Manual Override Workflow ===
   function loadImageSize(url) {
     return new Promise((resolve) => {
       const img = new Image();
@@ -1019,64 +1539,444 @@
     return assetEntry.stillPromise;
   }
 
+  function compareAssetRank(a, b) {
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    if (a.extPrio !== b.extPrio) return a.extPrio - b.extPrio;
+    return a.relFold < b.relFold ? -1 : a.relFold > b.relFold ? 1 : 0;
+  }
+
+  function selectWinningBrowserFiles(candidates) {
+    const sorted = [...candidates].sort(compareAssetRank);
+    const winners = new Map();
+    const warnings = [];
+    for (const item of sorted) {
+      const key = normCode(item.code);
+      if (!key) continue;
+      if (!winners.has(key)) {
+        winners.set(key, item);
+      } else {
+        const existing = winners.get(key);
+        warnings.push(
+          `素材编码「${existing.code}」存在多个同名文件（${existing.relPath} 与 ${item.relPath}），已优先采用 ${existing.relPath}。`
+        );
+      }
+    }
+    return { winners, warnings };
+  }
+
+  async function scanBrowserDirectoryHandle(dirHandle) {
+    const candidates = [];
+    let depthSkipped = false;
+    const queue = [{ handle: dirHandle, depth: 0, prefix: "" }];
+    while (queue.length > 0) {
+      const { handle, depth, prefix } = queue.shift();
+      for await (const [name, entry] of handle.entries()) {
+        if (!name || name.startsWith(".")) continue;
+        if (entry.kind === "directory") {
+          if (SKIP_DIR_NAMES.has(name.toLowerCase())) continue;
+          if (depth >= MAX_SCAN_DEPTH) {
+            depthSkipped = true;
+            continue;
+          }
+          queue.push({ handle: entry, depth: depth + 1, prefix: prefix ? `${prefix}/${name}` : name });
+        } else if (entry.kind === "file") {
+          const ext = fileExt(name);
+          if (!SUPPORTED_EXTS.has(ext)) continue;
+          const file = await entry.getFile();
+          const relPath = prefix ? `${prefix}/${name}` : name;
+          candidates.push({
+            file,
+            code: fileStem(name),
+            filename: name,
+            relPath,
+            relFold: relPath.toLowerCase(),
+            depth,
+            extPrio: EXT_PRIORITY[ext] ?? 99,
+            isGif: ext === ".gif" || file.type === "image/gif",
+          });
+        }
+      }
+    }
+    candidates.sort(compareAssetRank);
+    const warnings = [];
+    if (depthSkipped) {
+      warnings.push(`检测到超过最大子目录深度（${MAX_SCAN_DEPTH} 层）的文件夹，已跳过更深层内容。`);
+    }
+    let trimmed = candidates;
+    if (candidates.length > MAX_SCAN_FILES) {
+      warnings.push(`文件夹内图片超过上限 ${MAX_SCAN_FILES} 张，已仅加载前 ${MAX_SCAN_FILES} 张（浅层目录优先）。`);
+      trimmed = candidates.slice(0, MAX_SCAN_FILES);
+    }
+    const res = selectWinningBrowserFiles(trimmed);
+    return { winners: res.winners, warnings: [...warnings, ...res.warnings] };
+  }
+
+  function scanWebkitDirectoryFiles(fileList) {
+    const candidates = [];
+    let folderName = "";
+    let depthSkipped = false;
+    for (const file of Array.from(fileList || [])) {
+      const relRaw = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+      const parts = relRaw.split("/").filter(Boolean);
+      if (parts.length > 1 && !folderName) {
+        folderName = parts[0];
+      }
+      const subParts = parts.length > 1 ? parts.slice(1) : parts;
+      if (subParts.some((seg) => seg.startsWith("."))) continue;
+      if (subParts.slice(0, -1).some((seg) => SKIP_DIR_NAMES.has(seg.toLowerCase()))) continue;
+      const depth = Math.max(0, subParts.length - 1);
+      if (depth > MAX_SCAN_DEPTH) {
+        depthSkipped = true;
+        continue;
+      }
+      const ext = fileExt(file.name);
+      if (!SUPPORTED_EXTS.has(ext)) continue;
+      const relPath = subParts.join("/");
+      candidates.push({
+        file,
+        code: fileStem(file.name),
+        filename: file.name,
+        relPath,
+        relFold: relPath.toLowerCase(),
+        depth,
+        extPrio: EXT_PRIORITY[ext] ?? 99,
+        isGif: ext === ".gif" || file.type === "image/gif",
+      });
+    }
+    candidates.sort(compareAssetRank);
+    const warnings = [];
+    if (depthSkipped) {
+      warnings.push(`检测到超过最大子目录深度（${MAX_SCAN_DEPTH} 层）的文件夹，已跳过更深层内容。`);
+    }
+    let trimmed = candidates;
+    if (candidates.length > MAX_SCAN_FILES) {
+      warnings.push(`文件夹内图片超过上限 ${MAX_SCAN_FILES} 张，已仅加载前 ${MAX_SCAN_FILES} 张（浅层目录优先）。`);
+      trimmed = candidates.slice(0, MAX_SCAN_FILES);
+    }
+    const res = selectWinningBrowserFiles(trimmed);
+    return { folderName: folderName || "已选文件夹", winners: res.winners, warnings: [...warnings, ...res.warnings] };
+  }
+
   async function rebuildPreviewAssetMap() {
-    for (const url of state.uploadedBlobUrls) URL.revokeObjectURL(url);
-    state.uploadedBlobUrls = [];
+    for (const url of state.activeBlobUrls) URL.revokeObjectURL(url);
+    state.activeBlobUrls = [];
     state.previewAssetMap.clear();
     state.currentPreviewImgUrl = "";
     state.lastOverlayActiveKey = "";
 
-    if (state.assetSource === "pack") {
-      const pack = state.packs.find((p) => p.name === state.selectedPack);
-      if (!pack) return;
-      const rev = encodeURIComponent(pack.revision || String(Date.now()));
-      for (const code of pack.codes) {
-        const filename = String((pack.code_to_filename && pack.code_to_filename[code]) || "");
-        const isGif = filename.toLowerCase().endsWith(".gif");
-        const url = `/api/packs/${encodeURIComponent(pack.name)}/preview/${encodeURIComponent(code)}?v=${rev}`;
-        state.previewAssetMap.set(normCode(code), {
+    // Layer 1: folder source (desktop session OR browser folder), skipping excludedCodes
+    if (state.desktopFolderId) {
+      const rev = encodeURIComponent(state.desktopFolderRevision || String(Date.now()));
+      for (const item of state.desktopFolderAssets) {
+        const key = normCode(item.code);
+        if (!key || state.excludedCodes.has(key)) continue;
+        const url = `/api/asset-folders/${encodeURIComponent(state.desktopFolderId)}/preview/${encodeURIComponent(item.code)}?v=${rev}`;
+        state.previewAssetMap.set(key, {
           url,
-          stillUrl: isGif ? null : url,
+          stillUrl: item.is_gif ? null : url,
           stillPromise: null,
-          isGif,
-          displayCode: code,
+          isGif: Boolean(item.is_gif),
+          displayCode: item.code,
+          filename: item.filename,
+          relPath: item.rel_path || item.filename,
           width: null,
           height: null,
+          origin: "desktop_folder",
         });
       }
-      // Pre-probe first sticker natural size so the drag box aspect ratio matches right away
-      const first = state.previewAssetMap.values().next().value;
-      if (first) {
-        const sz = await loadImageSize(first.url);
-        first.width = sz.width;
-        first.height = sz.height;
-        state.currentNaturalSize = sz;
-      }
-    } else {
-      for (const file of state.uploadedFiles) {
-        const stem = file.name.replace(/\.[^.]+$/, "");
-        if (!stem) continue;
-        const isGif = file.name.toLowerCase().endsWith(".gif") || file.type === "image/gif";
-        const blobUrl = URL.createObjectURL(file);
-        state.uploadedBlobUrls.push(blobUrl);
-        state.previewAssetMap.set(normCode(stem), {
+    } else if (state.browserFolderFiles.size > 0) {
+      for (const [key, item] of state.browserFolderFiles.entries()) {
+        if (state.excludedCodes.has(key)) continue;
+        const blobUrl = URL.createObjectURL(item.file);
+        state.activeBlobUrls.push(blobUrl);
+        state.previewAssetMap.set(key, {
           url: blobUrl,
-          stillUrl: isGif ? null : blobUrl,
+          stillUrl: item.isGif ? null : blobUrl,
           stillPromise: null,
-          isGif,
-          displayCode: stem,
+          isGif: item.isGif,
+          displayCode: item.code,
+          filename: item.filename,
+          relPath: item.relPath || item.filename,
           width: null,
           height: null,
+          origin: "browser_folder",
         });
-      }
-      const first = state.previewAssetMap.values().next().value;
-      if (first) {
-        const sz = await loadImageSize(first.url);
-        first.width = sz.width;
-        first.height = sz.height;
-        state.currentNaturalSize = sz;
       }
     }
+
+    // Layer 2: manually added / overridden files (always wins over folder layer)
+    for (const [key, item] of state.extraAddedFiles.entries()) {
+      const blobUrl = URL.createObjectURL(item.file);
+      state.activeBlobUrls.push(blobUrl);
+      state.previewAssetMap.set(key, {
+        url: blobUrl,
+        stillUrl: item.isGif ? null : blobUrl,
+        stillPromise: null,
+        isGif: item.isGif,
+        displayCode: item.code,
+        filename: item.filename,
+        relPath: item.filename,
+        width: null,
+        height: null,
+        origin: "extra",
+      });
+    }
+
+    if (state.selectedPreviewCode && !state.previewAssetMap.has(state.selectedPreviewCode)) {
+      state.selectedPreviewCode = "";
+    }
+
+    const first = state.previewAssetMap.get(state.selectedPreviewCode) || state.previewAssetMap.values().next().value;
+    if (first) {
+      const sz = await loadImageSize(first.url);
+      first.width = sz.width;
+      first.height = sz.height;
+      state.currentNaturalSize = sz;
+    }
+
+    renderAssetGrid();
+    updateAssetSummaryBar();
+    updateMissingCheck();
+    scheduleTrackRender();
+    updateOverlayVisual(true);
+    updateOutputSummary();
+  }
+
+  function updateAssetSummaryBar() {
+    if (!assetsSummary) return;
+    const total = state.previewAssetMap.size;
+    const folderName = getActiveFolderDisplayName();
+    if (folderName) {
+      const extraCount = state.extraAddedFiles.size;
+      const suffix = extraCount > 0 ? `（含手动 +${extraCount}）` : "";
+      assetsSummary.textContent = `📁 ${folderName} · ${total} 张${suffix}`;
+      assetsSummary.title = `当前文件夹：${folderName}，共识别 ${total} 张可用图片${suffix}`;
+    } else if (total > 0) {
+      assetsSummary.textContent = `已添加 ${total} 张图片`;
+      assetsSummary.title = `共 ${total} 张手动添加的图片`;
+    } else {
+      assetsSummary.textContent = "点击文件夹导入整套图，或点 ＋ 添加";
+      assetsSummary.title = "支持 PNG / JPG / JPEG / WebP / GIF，也可直接拖入图片";
+    }
+    if (clearAssetsBtn) {
+      clearAssetsBtn.classList.toggle("hidden", total === 0 && !state.desktopFolderId && !state.browserDirHandle);
+    }
+  }
+
+  function renderAssetGrid() {
+    if (!assetGrid) return;
+    assetGrid.textContent = "";
+    if (state.previewAssetMap.size === 0) {
+      const empty = document.createElement("div");
+      empty.className = "asset-empty-hint";
+      empty.textContent = "尚未导入图片。点击上方文件夹图标选择整套素材，或把图片直接拖到这里。";
+      assetGrid.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const [normKey, meta] of state.previewAssetMap.entries()) {
+      const tile = document.createElement("div");
+      tile.className = "asset-tile";
+      if (state.selectedPreviewCode === normKey) tile.classList.add("is-selected");
+      tile.dataset.code = meta.displayCode;
+      tile.title = `${meta.displayCode}（${meta.relPath || meta.filename}）— 点击可在画面中预览`;
+
+      const thumbBox = document.createElement("div");
+      thumbBox.className = "asset-thumb-box";
+      const img = document.createElement("img");
+      img.src = meta.url;
+      img.alt = meta.displayCode;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.draggable = false;
+      thumbBox.appendChild(img);
+
+      if (meta.isGif) {
+        const gifTag = document.createElement("span");
+        gifTag.className = "asset-gif-tag";
+        gifTag.textContent = "GIF";
+        tile.appendChild(gifTag);
+      }
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "asset-remove-btn";
+      removeBtn.textContent = "×";
+      removeBtn.title = `移除 ${meta.displayCode}`;
+      removeBtn.setAttribute("aria-label", `移除 ${meta.displayCode}`);
+      removeBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await removeSingleAsset(normKey);
+      });
+
+      const label = document.createElement("span");
+      label.className = "asset-tile-code";
+      label.textContent = meta.displayCode;
+
+      tile.addEventListener("click", () => {
+        state.selectedPreviewCode = state.selectedPreviewCode === normKey ? "" : normKey;
+        for (const el of assetGrid.querySelectorAll(".asset-tile")) {
+          el.classList.toggle("is-selected", el.dataset.code && normCode(el.dataset.code) === state.selectedPreviewCode);
+        }
+        updateOverlayVisual(true);
+      });
+
+      tile.append(thumbBox, removeBtn, label);
+      frag.appendChild(tile);
+    }
+    assetGrid.appendChild(frag);
+  }
+
+  async function removeSingleAsset(normKey) {
+    const hadExtra = state.extraAddedFiles.delete(normKey);
+    const inDesktopFolder = state.desktopFolderAssets.some((a) => normCode(a.code) === normKey);
+    const inBrowserFolder = state.browserFolderFiles.has(normKey);
+    if (inDesktopFolder || inBrowserFolder) {
+      state.excludedCodes.add(normKey);
+    }
+    if (state.selectedPreviewCode === normKey) state.selectedPreviewCode = "";
+    if (hadExtra || inDesktopFolder || inBrowserFolder) {
+      await rebuildPreviewAssetMap();
+      statusText.textContent = "已移除该张图片（合成时不会使用）。";
+    }
+  }
+
+  async function applyDesktopFolderPayload(payload, isRefresh = false) {
+    state.desktopFolderId = payload.folder_id;
+    state.desktopFolderName = payload.folder_name || "素材文件夹";
+    state.desktopFolderRevision = payload.revision || String(Date.now());
+    state.desktopFolderAssets = Array.isArray(payload.assets) ? payload.assets : [];
+    state.browserDirHandle = null;
+    state.browserFolderFiles.clear();
+    state.browserFolderName = "";
+    if (!isRefresh) {
+      state.excludedCodes.clear();
+      state.extraAddedFiles.clear();
+    }
+    await rebuildPreviewAssetMap();
+    if (payload.warnings && payload.warnings.length > 0) {
+      showWarnings([], payload.warnings);
+    }
+    statusText.textContent = isRefresh
+      ? `已刷新「${state.desktopFolderName}」，当前共 ${state.previewAssetMap.size} 张可用图片。`
+      : `已导入文件夹「${state.desktopFolderName}」，自动识别 ${state.desktopFolderAssets.length} 张图片。`;
+  }
+
+  async function triggerImportFolder() {
+    hideError();
+    if (hasPywebviewApi() && typeof window.pywebview.api.pick_asset_folder === "function") {
+      try {
+        const res = await window.pywebview.api.pick_asset_folder();
+        if (!res || res.cancelled) return;
+        if (res.error) {
+          showError(res.error);
+          return;
+        }
+        await applyDesktopFolderPayload(res, false);
+      } catch (err) {
+        showError(`导入文件夹失败：${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
+
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+        const scanned = await scanBrowserDirectoryHandle(dirHandle);
+        state.desktopFolderId = null;
+        state.desktopFolderAssets = [];
+        state.desktopFolderName = "";
+        state.desktopFolderRevision = "";
+        state.browserDirHandle = dirHandle;
+        state.browserFolderName = dirHandle.name || "已选文件夹";
+        state.browserFolderFiles = scanned.winners;
+        state.excludedCodes.clear();
+        state.extraAddedFiles.clear();
+        await rebuildPreviewAssetMap();
+        if (scanned.warnings.length > 0) showWarnings([], scanned.warnings);
+        statusText.textContent = `已导入文件夹「${state.browserFolderName}」，自动识别 ${scanned.winners.size} 张图片。`;
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+
+    if (assetFolderInput) assetFolderInput.click();
+  }
+
+  async function refreshAssetFolder() {
+    hideError();
+    if (state.desktopFolderId) {
+      try {
+        const resp = await fetch(`/api/asset-folders/${encodeURIComponent(state.desktopFolderId)}/refresh`, {
+          method: "POST",
+        });
+        const data = await safeReadJson(resp);
+        if (!resp.ok) {
+          showError(formatApiError(data, "刷新文件夹失败"));
+          return;
+        }
+        await applyDesktopFolderPayload(data, true);
+      } catch (err) {
+        showError(`刷新文件夹失败：${err.message}`);
+      }
+      return;
+    }
+    if (state.browserDirHandle) {
+      try {
+        const scanned = await scanBrowserDirectoryHandle(state.browserDirHandle);
+        state.browserFolderFiles = scanned.winners;
+        await rebuildPreviewAssetMap();
+        if (scanned.warnings.length > 0) showWarnings([], scanned.warnings);
+        statusText.textContent = `已刷新「${state.browserFolderName}」，当前共 ${state.previewAssetMap.size} 张可用图片。`;
+      } catch (err) {
+        showError(`刷新文件夹失败（请重新点文件夹图标授权）：${err.message}`);
+      }
+      return;
+    }
+    statusText.textContent = "请先点击文件夹图标导入素材文件夹，刷新可同步新增或修改的图片。";
+  }
+
+  async function addExtraAssetFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => SUPPORTED_EXTS.has(fileExt(f.name)));
+    if (files.length === 0) return;
+    const replaced = [];
+    for (const file of files) {
+      const stem = fileStem(file.name);
+      const key = normCode(stem);
+      if (!key) continue;
+      const existed = state.previewAssetMap.has(key);
+      // Rule: manually added file overrides folder AND clears previous single-item exclusion
+      state.excludedCodes.delete(key);
+      state.extraAddedFiles.set(key, {
+        file,
+        code: stem,
+        filename: file.name,
+        isGif: fileExt(file.name) === ".gif" || file.type === "image/gif",
+      });
+      if (existed) replaced.push(stem);
+    }
+    await rebuildPreviewAssetMap();
+    if (replaced.length > 0) {
+      statusText.textContent = `已用新图片替换编码：${replaced.slice(0, 6).join("、")}${replaced.length > 6 ? "…" : ""}`;
+    } else {
+      statusText.textContent = `已追加 ${files.length} 张图片，当前共 ${state.previewAssetMap.size} 张。`;
+    }
+  }
+
+  async function clearAllAssets() {
+    state.desktopFolderId = null;
+    state.desktopFolderName = "";
+    state.desktopFolderRevision = "";
+    state.desktopFolderAssets = [];
+    state.browserDirHandle = null;
+    state.browserFolderName = "";
+    state.browserFolderFiles.clear();
+    state.extraAddedFiles.clear();
+    state.excludedCodes.clear();
+    state.selectedPreviewCode = "";
+    await rebuildPreviewAssetMap();
+    statusText.textContent = "已清空当前图片素材列表。";
   }
 
   function getReferencedCodesForCheck() {
@@ -1135,12 +2035,12 @@
     state.sourceFile = file;
     state.videoSessionId = null;
     state.lastCompletedJobId = null;
-    state.lastRenderedPack = null;
     state.videoWidth = 0;
     state.videoHeight = 0;
     state.videoDurationMs = 0;
     state.pxPerSec = 0;
-    markTimelineDirty();
+    setDirtyFlag("output", false);
+    invalidateTimelineCache();
     closeExportDialog();
     if (openResultBtn) openResultBtn.classList.add("hidden");
     updateRenderButtonLabel();
@@ -1154,11 +2054,10 @@
     stagePlaceholder.classList.add("hidden");
     videoStage.classList.add("has-video");
     videoMetaBadge.textContent = "读取视频信息…";
-    videoCacheHint.textContent = "正在后台缓存源视频以便后续免重传换包…";
+    videoCacheHint.textContent = "正在后台缓存源视频以便后续免重传换图…";
     updateTapHud();
     scheduleTrackRender();
 
-    // Upload in background to establish reusable video_id session (race-safe via seq + AbortController)
     state.videoUploading = true;
     const uploadTask = (async () => {
       try {
@@ -1172,9 +2071,9 @@
           state.videoWidth = data.width || state.videoWidth;
           state.videoHeight = data.height || state.videoHeight;
           state.videoDurationMs = data.duration_ms || state.videoDurationMs;
-          markTimelineDirty();
+          invalidateTimelineCache();
           videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
-          videoCacheHint.textContent = "源视频已就绪：切换素材包或改坐标可直接重新导出，无需重传";
+          videoCacheHint.textContent = "源视频已就绪：改选素材文件夹或调坐标可直接重新导出，无需重传";
           recalcViewportRect();
           renderTimelineTable();
           updateOverlayVisual(true);
@@ -1204,7 +2103,7 @@
     if (!state.videoDurationMs && Number.isFinite(sourceVideo.duration)) {
       state.videoDurationMs = Math.round(sourceVideo.duration * 1000);
     }
-    markTimelineDirty();
+    invalidateTimelineCache();
     videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
     playPauseBtn.disabled = false;
     seekBackBtn.disabled = false;
@@ -1336,9 +2235,7 @@
       b.classList.toggle("active", active);
       b.setAttribute("aria-checked", active ? "true" : "false");
     }
-    if (speedMenuLabel) {
-      speedMenuLabel.textContent = btn.textContent.trim();
-    }
+    if (speedMenuLabel) speedMenuLabel.textContent = btn.textContent.trim();
     closeSpeedMenu();
     btn.blur();
   });
@@ -1381,9 +2278,7 @@
         return;
       }
       const cmd = item.dataset.cmd;
-      if (cmd) {
-        executeMenuCommand(cmd);
-      }
+      if (cmd) executeMenuCommand(cmd);
     });
 
     appMenubar.addEventListener("mouseover", (e) => {
@@ -1392,9 +2287,7 @@
       if (!trigger) return;
       const root = trigger.closest(".ps-menu-root");
       const menuId = root ? root.dataset.menu : null;
-      if (menuId && menuId !== state.openMenuId) {
-        openMenu(menuId);
-      }
+      if (menuId && menuId !== state.openMenuId) openMenu(menuId);
     });
   }
 
@@ -1448,7 +2341,6 @@
       const th = Math.max(1, parseInt(targetHeight.value, 10) || h0);
       return { w: Math.max(1, Math.round(w0 * (th / h0))), h: th };
     }
-    // box mode
     const bw = Math.max(1, parseInt(targetWidth.value, 10) || w0);
     const bh = Math.max(1, parseInt(targetHeight.value, 10) || h0);
     const factor = Math.min(bw / w0, bh / h0);
@@ -1520,10 +2412,8 @@
   function updateOverlayVisual(force = false) {
     const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
     const active = findActiveTimelineEntry(curMs);
-    const activeKey = active ? `${active.entry.id}:${active.entry.code}` : "none";
-    if (!force && activeKey === state.lastOverlayActiveKey) {
-      return;
-    }
+    const activeKey = active ? `${active.entry.id}:${active.entry.code}` : `none:${state.selectedPreviewCode}`;
+    if (!force && activeKey === state.lastOverlayActiveKey) return;
     state.lastOverlayActiveKey = activeKey;
 
     let assetEntry = null;
@@ -1535,9 +2425,13 @@
         ? `当前预览：${active.entry.code}`
         : `当前时间点：${active.entry.code}（缺图留空）`;
     } else {
-      // Show a translucent reference of the first available sticker so the user can always drag/scale easily.
-      assetEntry = state.previewAssetMap.values().next().value || null;
-      activePreviewTag.textContent = active && !active.entry.code ? "当前预览：清屏留白" : "当前预览：参考定位框";
+      assetEntry = state.previewAssetMap.get(state.selectedPreviewCode) || state.previewAssetMap.values().next().value || null;
+      activePreviewTag.textContent =
+        active && !active.entry.code
+          ? "当前预览：清屏留白"
+          : assetEntry
+            ? `参考预览：${assetEntry.displayCode}`
+            : "当前预览：参考定位框";
     }
 
     stickerBox.classList.toggle("is-live", isLive && Boolean(assetEntry));
@@ -1572,7 +2466,6 @@
     updateOverlayBoxGeometry();
   }
 
-  // Pointer drag & resize handlers
   let dragState = null;
 
   stickerBox.addEventListener("pointerdown", (e) => {
@@ -1589,6 +2482,7 @@
       startY: parseInt(yInput.value, 10) || 0,
       startW: dims.boxW || dims.w,
       startH: dims.boxH || dims.h,
+      moved: false,
     };
     stickerBox.classList.add("is-dragging");
     stickerBox.setPointerCapture(e.pointerId);
@@ -1600,6 +2494,7 @@
     if (!scale) return;
     const dxPx = (e.clientX - dragState.startClientX) / scale;
     const dyPx = (e.clientY - dragState.startClientY) / scale;
+    if (Math.abs(dxPx) >= 0.5 || Math.abs(dyPx) >= 0.5) dragState.moved = true;
 
     if (dragState.type === "move") {
       let nextX = Math.round(dragState.startX + dxPx);
@@ -1641,6 +2536,9 @@
         stickerBox.releasePointerCapture(e.pointerId);
       } catch (_err) {}
       stickerBox.classList.remove("is-dragging");
+      if (dragState.moved) {
+        setDirtyFlag("layout", true);
+      }
       dragState = null;
     }
   }
@@ -1659,10 +2557,14 @@
   }
 
   for (const el of [xInput, yInput, scaleRatio, targetWidth, targetHeight]) {
-    el.addEventListener("input", updateOverlayBoxGeometry);
+    el.addEventListener("input", () => {
+      updateOverlayBoxGeometry();
+      setDirtyFlag("layout", true);
+    });
   }
   scaleMode.addEventListener("change", () => {
     syncScaleInputs();
+    setDirtyFlag("layout", true);
     scaleMode.blur();
   });
 
@@ -1671,11 +2573,12 @@
       xInput.value = "40";
       yInput.value = "40";
       updateOverlayBoxGeometry();
+      setDirtyFlag("layout", true);
       resetPosBtn.blur();
     });
   }
 
-  // === Spacebar Single-Key Timing & Editable Timeline ===
+  // === Manual Tap Timing & Editable Timeline ===
   function parseQueueText() {
     const raw = codeQueueInput.value || "";
     const tokens = raw
@@ -1683,9 +2586,7 @@
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     state.queueCodes = tokens;
-    if (state.queueCursor > tokens.length) {
-      state.queueCursor = tokens.length;
-    }
+    if (state.queueCursor > tokens.length) state.queueCursor = tokens.length;
     updateTapHud();
     updateMissingCheck();
   }
@@ -1699,23 +2600,15 @@
     queueProgressText.textContent = `清单进度：${cur} / ${len}`;
 
     if (tapControlsWrap) {
-      tapControlsWrap.classList.toggle("is-muted", state.timelineMode !== "tap");
+      tapControlsWrap.classList.toggle("hidden", state.timelineMode !== "tap");
     } else if (tapToolbarGroup) {
-      tapToolbarGroup.classList.toggle("is-muted", state.timelineMode !== "tap");
+      tapToolbarGroup.classList.toggle("hidden", state.timelineMode !== "tap");
     }
     if (nextBeatOverlay && nextBeatCode) {
       const showNextBeat = state.timelineMode === "tap" && Boolean(sourceVideo.src) && len > 0 && cur < len;
       nextBeatOverlay.classList.toggle("hidden", !showNextBeat);
-      if (showNextBeat) {
-        nextBeatCode.textContent = state.queueCodes[cur];
-      }
+      if (showNextBeat) nextBeatCode.textContent = state.queueCodes[cur];
     }
-  }
-
-  function markTimelineDirty() {
-    state.timelineVersion += 1;
-    state.resolvedCache = null;
-    state.lastOverlayActiveKey = "";
   }
 
   function getResolvedTimeline() {
@@ -1741,32 +2634,29 @@
 
   function stampNextCode() {
     if (!sourceVideo.src) {
-      showError("请先选择源视频，再开始敲空格打轴。");
+      showError("请先选择源视频，再开始手动打轴。");
       return;
     }
     hideError();
     parseQueueText();
     if (state.queueCodes.length === 0) {
       setLeftTab("source");
+      setTimelineMode("tap");
       codeQueueInput.focus();
-      showError("请先在左侧「时间轴来源」填入按顺序排好的编码清单。");
+      showError("请先在左侧「手动打轴」填入按顺序排好的编码清单。");
       return;
     }
     if (state.queueCursor >= state.queueCodes.length) {
       statusText.textContent = "清单里的编码已经全部打完啦！可以按 C 清屏收尾，或在下方表格微调。";
       return;
     }
+    pushTimelineUndoSnapshot();
     const rawToken = state.queueCodes[state.queueCursor];
     const code = isClearToken(rawToken) ? "" : rawToken;
     const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
-    state.timeline.push({
-      id: state.nextEntryId++,
-      startMs: nowMs,
-      endMs: null,
-      code,
-      fromQueue: true,
-    });
-    markTimelineDirty();
+    state.timeline.push({ id: state.nextEntryId++, startMs: nowMs, endMs: null, code, fromQueue: true });
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
     state.queueCursor += 1;
     updateTapHud();
     renderTimelineTable();
@@ -1780,15 +2670,11 @@
       return;
     }
     hideError();
+    pushTimelineUndoSnapshot();
     const nowMs = Math.round((sourceVideo.currentTime || 0) * 1000);
-    state.timeline.push({
-      id: state.nextEntryId++,
-      startMs: nowMs,
-      endMs: null,
-      code: "",
-      fromQueue: false,
-    });
-    markTimelineDirty();
+    state.timeline.push({ id: state.nextEntryId++, startMs: nowMs, endMs: null, code: "", fromQueue: false });
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
     renderTimelineTable();
     updateOutputSummary();
     updateOverlayVisual(true);
@@ -1796,16 +2682,15 @@
 
   function undoLastStamp() {
     if (state.timeline.length === 0) return;
-    // Remove the most recently added entry (highest id)
+    pushTimelineUndoSnapshot();
     let maxIdx = 0;
     for (let i = 1; i < state.timeline.length; i++) {
       if (state.timeline[i].id > state.timeline[maxIdx].id) maxIdx = i;
     }
     const [removed] = state.timeline.splice(maxIdx, 1);
-    markTimelineDirty();
-    if (removed.fromQueue && state.queueCursor > 0) {
-      state.queueCursor -= 1;
-    }
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
+    if (removed.fromQueue && state.queueCursor > 0) state.queueCursor -= 1;
     if (rewindOnUndo.checked && sourceVideo.src) {
       sourceVideo.currentTime = Math.max(0, removed.startMs / 1000 - 1.0);
       updateTimeUi();
@@ -1826,7 +2711,7 @@
       const emptyTd = document.createElement("td");
       emptyTd.colSpan = 5;
       emptyTd.className = "empty-row";
-      emptyTd.textContent = "还没有时间点：填好编码清单后播放视频敲空格，或导入已有文件。";
+      emptyTd.textContent = "还没有时间点：请导入已有文件，或切到「手动打轴」按空格记录。";
       emptyTr.appendChild(emptyTd);
       timelineBody.appendChild(emptyTr);
       updateOutputSummary();
@@ -1871,8 +2756,10 @@
         autoBtn.addEventListener("click", () => {
           const target = state.timeline.find((e) => e.id === row.id);
           if (target) {
+            pushTimelineUndoSnapshot();
             target.endMs = null;
-            markTimelineDirty();
+            invalidateTimelineCache();
+            setDirtyFlag("timeline", true);
             renderTimelineTable();
             updateOverlayVisual(true);
           }
@@ -1909,46 +2796,11 @@
         if (!Number.isFinite(sec) || sec < 0) return;
         const target = state.timeline.find((e) => e.id === row.id);
         if (target) {
+          pushTimelineUndoSnapshot();
           target.startMs = Math.round(sec * 1000);
-          if (target.endMs != null && target.startMs >= target.endMs) {
-            target.endMs = null;
-          }
-          renderTimelineTable();
-          updateOverlayVisual();
-        }
-      });
-
-      endInput.addEventListener("change", () => {
-        const target = state.timeline.find((e) => e.id === row.id);
-        if (!target) return;
-        const raw = endInput.value.trim();
-        if (!raw) {
-          hideError();
-          target.endMs = null;
-        } else {
-          const sec = parseFloat(raw);
-          if (!Number.isFinite(sec) || sec * 1000 <= target.startMs) {
-            showError("结束时间必须大于开始时间，已恢复原值。");
-            renderTimelineTable();
-            return;
-          }
-          hideError();
-          target.endMs = Math.round(sec * 1000);
-        }
-        renderTimelineTable();
-        updateOverlayVisual();
-      });
-
-      startInput.addEventListener("change", () => {
-        const sec = parseFloat(startInput.value);
-        if (!Number.isFinite(sec) || sec < 0) return;
-        const target = state.timeline.find((e) => e.id === row.id);
-        if (target) {
-          target.startMs = Math.round(sec * 1000);
-          if (target.endMs != null && target.startMs >= target.endMs) {
-            target.endMs = null;
-          }
-          markTimelineDirty();
+          if (target.endMs != null && target.startMs >= target.endMs) target.endMs = null;
+          invalidateTimelineCache();
+          setDirtyFlag("timeline", true);
           renderTimelineTable();
           updateOverlayVisual(true);
         }
@@ -1960,6 +2812,7 @@
         const raw = endInput.value.trim();
         if (!raw) {
           hideError();
+          pushTimelineUndoSnapshot();
           target.endMs = null;
         } else {
           const sec = parseFloat(raw);
@@ -1969,9 +2822,11 @@
             return;
           }
           hideError();
+          pushTimelineUndoSnapshot();
           target.endMs = Math.round(sec * 1000);
         }
-        markTimelineDirty();
+        invalidateTimelineCache();
+        setDirtyFlag("timeline", true);
         renderTimelineTable();
         updateOverlayVisual(true);
       });
@@ -1979,10 +2834,12 @@
       codeInput.addEventListener("change", () => {
         const target = state.timeline.find((e) => e.id === row.id);
         if (target) {
+          pushTimelineUndoSnapshot();
           const val = codeInput.value.trim();
           target.code = isClearToken(val) ? "" : val;
           codeInput.value = target.code;
-          markTimelineDirty();
+          invalidateTimelineCache();
+          setDirtyFlag("timeline", true);
           updateMissingCheck();
           scheduleTrackRender();
           updateOverlayVisual(true);
@@ -2001,8 +2858,10 @@
       });
 
       delBtn.addEventListener("click", () => {
+        pushTimelineUndoSnapshot();
         state.timeline = state.timeline.filter((e) => e.id !== row.id);
-        markTimelineDirty();
+        invalidateTimelineCache();
+        setDirtyFlag("timeline", true);
         renderTimelineTable();
         updateMissingCheck();
         updateOverlayVisual(true);
@@ -2027,7 +2886,7 @@
     syncActiveClipHighlight(activeId);
   }
 
-  // === Visual Timeline Track View (Spec 005, powered by MusecTimelineCore) ===
+  // === Visual Timeline Track View ===
   function getClipColor(code) {
     return CLIP_PALETTE[TC.clipColorIndex(code, CLIP_PALETTE.length)];
   }
@@ -2131,7 +2990,6 @@
 
     renderRuler(totalMs, pps);
 
-    // Video track bar
     const vidDur =
       state.videoDurationMs || (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : 0);
     if (tlVideoBar) {
@@ -2146,9 +3004,7 @@
       }
     }
 
-    if (tlEmptyHint) {
-      tlEmptyHint.classList.toggle("hidden", resolved.length > 0);
-    }
+    if (tlEmptyHint) tlEmptyHint.classList.toggle("hidden", resolved.length > 0);
 
     tlClips.textContent = "";
     if (resolved.length === 0) {
@@ -2374,7 +3230,6 @@
     const rect = tlScroll.getBoundingClientRect();
     const offsetInView = anchorClientX != null ? anchorClientX - rect.left : scrollW / 2;
     const anchorSec = (tlScroll.scrollLeft + offsetInView) / res.prevPps;
-
     state.pxPerSec = res.statePxPerSec;
     renderTrackView();
     tlScroll.scrollLeft = res.statePxPerSec === 0 ? 0 : Math.max(0, anchorSec * res.effectivePps - offsetInView);
@@ -2422,9 +3277,7 @@
           const { tickWinMinPx, tickWinMaxPx, totalMs, pps, contentW } = state.trackLayout;
           const nearLeft = tickWinMinPx > 0 && viewL < tickWinMinPx + 240;
           const nearRight = tickWinMaxPx < contentW && viewR > tickWinMaxPx - 240;
-          if (nearLeft || nearRight) {
-            renderRuler(totalMs, pps);
-          }
+          if (nearLeft || nearRight) renderRuler(totalMs, pps);
         });
       },
       { passive: true }
@@ -2456,9 +3309,7 @@
       } catch (_err) {}
     }
     if (next === "track") {
-      if (state.trackDirty || !tlClips || tlClips.childElementCount === 0) {
-        renderTrackView();
-      }
+      if (state.trackDirty || !tlClips || tlClips.childElementCount === 0) renderTrackView();
       updatePlayheadPosition(false);
     } else {
       highlightActiveTimelineRow();
@@ -2484,9 +3335,7 @@
       tlMoreBtn.blur();
     });
     tlMorePop.addEventListener("click", (e) => {
-      if (e.target.closest("button")) {
-        closeTlMoreMenu();
-      }
+      if (e.target.closest("button")) closeTlMoreMenu();
     });
   }
 
@@ -2510,9 +3359,7 @@
     const maxAllowed = Math.max(TL_MIN_HEIGHT, Math.min(TL_MAX_HEIGHT, window.innerHeight - 280));
     const clamped = Math.max(TL_MIN_HEIGHT, Math.min(maxAllowed, Math.round(heightPx)));
     state.timelineHeight = clamped;
-    if (studioApp) {
-      studioApp.style.setProperty("--timeline-h", `${clamped}px`);
-    }
+    if (studioApp) studioApp.style.setProperty("--timeline-h", `${clamped}px`);
     if (persist) {
       try {
         localStorage.setItem("musec_tl_height", String(clamped));
@@ -2562,58 +3409,29 @@
     }
   });
 
-  function serializeTimelineAsLrc() {
-    const resolved = getResolvedTimeline();
-    const totalDur =
-      state.videoDurationMs ||
-      (Number.isFinite(sourceVideo.duration) ? Math.round(sourceVideo.duration * 1000) : null);
-    const lines = [];
-    for (let i = 0; i < resolved.length; i++) {
-      const ev = resolved[i];
-      lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
-      // Preserve explicit gaps & early endings from dual-timestamp entries by emitting a clear-screen tag (B4-06).
-      if (ev.code && ev.endMs != null) {
-        const next = resolved[i + 1];
-        const needsClearBeforeNext = next && ev.endMs < next.startMs;
-        const needsClearAtTail = !next && (totalDur == null || ev.endMs < totalDur);
-        if (needsClearBeforeNext || needsClearAtTail) {
-          lines.push(`${formatLrcTag(ev.endMs)}`);
-        }
-      }
-    }
-    return lines.join("\n") + (lines.length ? "\n" : "");
-  }
-
-  function serializeTimelineAsSrt() {
-    const resolved = getResolvedTimeline();
-    const blocks = [];
-    let num = 1;
-    for (const ev of resolved) {
-      if (!ev.code) continue;
-      const endMs = ev.computedEndMs != null ? ev.computedEndMs : ev.startMs + 1000;
-      if (endMs <= ev.startMs) continue;
-      blocks.push(`${num}\n${formatSrtTime(ev.startMs)} --> ${formatSrtTime(endMs)}\n${ev.code}`);
-      num += 1;
-    }
-    return blocks.join("\n\n") + (blocks.length ? "\n" : "");
-  }
-
-  function serializeTimelineForBackend() {
-    const resolved = getResolvedTimeline();
-    const lines = [];
-    for (const ev of resolved) {
-      if (ev.endMs != null && ev.endMs > ev.startMs) {
-        lines.push(`${formatSrtTime(ev.startMs)} --> ${formatSrtTime(ev.endMs)}\n${ev.code}\n`);
-      } else {
-        lines.push(`${formatLrcTag(ev.startMs)}${ev.code}`);
-      }
-    }
-    return lines.join("\n") + "\n";
-  }
-
-  // Global keyboard shortcuts: Alt menu mnemonics / Esc / modal traps / Spacebar timing (tap) or play-pause (file)
+  // === Global Keyboard Shortcuts ===
   window.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+
+    // Global Ctrl+S / Ctrl+Shift+S / Ctrl+E (works inside inputs too)
+    if (mod && !e.altKey && e.code === "KeyS") {
+      e.preventDefault();
+      if (e.repeat) return;
+      handleQuickSave(Boolean(e.shiftKey));
+      return;
+    }
+    if (mod && !e.altKey && !e.shiftKey && e.code === "KeyE") {
+      e.preventDefault();
+      if (e.repeat) return;
+      triggerStartRender();
+      return;
+    }
+
     if (e.code === "Escape") {
+      if (isUnsavedDialogOpen()) {
+        closeUnsavedDialog();
+        return;
+      }
       if (isHelpDialogOpen()) {
         closeHelpDialog();
         return;
@@ -2627,6 +3445,28 @@
       closeTlMoreMenu();
       return;
     }
+
+    if (isUnsavedDialogOpen()) {
+      if (e.key === "Tab") {
+        const focusable = getFocusableIn(unsavedCloseDialog);
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          } else if (!unsavedCloseDialog.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+      return;
+    }
+
     if (isHelpDialogOpen()) {
       if (e.key === "Tab") {
         const focusable = getFocusableIn(helpDialog);
@@ -2647,9 +3487,10 @@
       }
       return;
     }
+
     if (isExportDialogOpen()) {
       if (e.key === "Tab") {
-        const focusable = getModalFocusableElements();
+        const focusable = getFocusableIn(exportDialog);
         if (focusable.length > 0) {
           const first = focusable[0];
           const last = focusable[focusable.length - 1];
@@ -2668,7 +3509,7 @@
       return;
     }
 
-    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.altKey && !mod) {
       const altMap = { KeyF: "file", KeyE: "edit", KeyV: "view", KeyH: "help" };
       const targetMenu = altMap[e.code];
       if (targetMenu) {
@@ -2687,12 +3528,18 @@
           !["checkbox", "range", "button", "submit", "file"].includes((active.type || "").toLowerCase())));
     if (isTyping) return;
 
+    // Global Ctrl+Z timeline undo (works in both default file mode and manual tap mode)
+    if (mod && !e.altKey && !e.shiftKey && e.code === "KeyZ") {
+      e.preventDefault();
+      if (e.repeat) return;
+      undoTimelineEdit();
+      return;
+    }
+
     if (state.timelineMode !== "tap") {
       if (e.code === "Space") {
         e.preventDefault();
-        if (active && active.tagName === "BUTTON") {
-          active.blur();
-        }
+        if (active && active.tagName === "BUTTON") active.blur();
         if (e.repeat) return;
         togglePlayPause();
       }
@@ -2701,23 +3548,21 @@
 
     if (e.code === "Space") {
       e.preventDefault();
-      if (active && active.tagName === "BUTTON") {
-        active.blur();
-      }
+      if (active && active.tagName === "BUTTON") active.blur();
       if (e.repeat) return;
       stampNextCode();
-    } else if (e.code === "KeyC" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.code === "KeyC" && !mod && !e.altKey) {
       e.preventDefault();
       if (e.repeat) return;
       stampClearPoint();
-    } else if (e.code === "Backspace" || ((e.ctrlKey || e.metaKey) && e.code === "KeyZ")) {
+    } else if (e.code === "Backspace") {
       e.preventDefault();
       if (e.repeat) return;
       undoLastStamp();
     }
   });
 
-  // === Tab & Button Events ===
+  // === Control Event Bindings ===
   videoInput.addEventListener("change", () => {
     const f = videoInput.files && videoInput.files[0];
     videoInput.blur();
@@ -2727,106 +3572,83 @@
     }
   });
 
-  assetSourceTabs.addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-source]");
-    if (!btn) return;
-    state.assetSource = btn.dataset.source;
-    for (const b of assetSourceTabs.querySelectorAll("button")) {
-      b.classList.toggle("active", b === btn);
-    }
-    packPanel.classList.toggle("hidden", state.assetSource !== "pack");
-    uploadAssetPanel.classList.toggle("hidden", state.assetSource !== "upload");
-    await rebuildPreviewAssetMap();
-    updateMissingCheck();
-    scheduleTrackRender();
-    updateOverlayVisual(true);
-    updateRenderButtonLabel();
-  });
-
-  packSelect.addEventListener("change", async () => {
-    state.selectedPack = packSelect.value;
-    packSelect.blur();
-    await rebuildPreviewAssetMap();
-    renderPackChips();
-    updateMissingCheck();
-    scheduleTrackRender();
-    updateOverlayVisual(true);
-    updateRenderButtonLabel();
-  });
-
-  refreshPacksBtn.addEventListener("click", () => loadPacks(state.selectedPack));
-
-  openPacksDirBtn.addEventListener("click", async () => {
-    try {
-      await fetch("/api/packs/open-folder", { method: "POST" });
-    } catch (_err) {}
-  });
-
-  toggleNewPackBtn.addEventListener("click", () => newPackBox.classList.toggle("hidden"));
-  cancelNewPackBtn.addEventListener("click", () => newPackBox.classList.add("hidden"));
-
-  createPackBtn.addEventListener("click", async () => {
-    hideError();
-    const name = newPackName.value.trim();
-    const files = Array.from(newPackFiles.files || []);
-    if (!name) {
-      showError("请填写新素材包名称。");
-      return;
-    }
-    if (files.length === 0) {
-      showError("请至少选择 1 张图片或 GIF 加入新素材包。");
-      return;
-    }
-    const fd = new FormData();
-    fd.append("pack_name", name);
-    for (const f of files) fd.append("files", f);
-    createPackBtn.disabled = true;
-    try {
-      const resp = await fetch("/api/packs", { method: "POST", body: fd });
-      const data = await safeReadJson(resp);
-      if (!resp.ok) {
-        showError(formatApiError(data, "新建素材包失败"));
-        return;
+  if (refreshAssetsBtn) {
+    refreshAssetsBtn.addEventListener("click", () => {
+      refreshAssetsBtn.blur();
+      refreshAssetFolder();
+    });
+  }
+  if (importFolderBtn) {
+    importFolderBtn.addEventListener("click", () => {
+      importFolderBtn.blur();
+      triggerImportFolder();
+    });
+  }
+  if (addAssetsBtn) {
+    addAssetsBtn.addEventListener("click", () => {
+      addAssetsBtn.blur();
+      if (assetsInput) assetsInput.click();
+    });
+  }
+  if (clearAssetsBtn) {
+    clearAssetsBtn.addEventListener("click", () => {
+      clearAssetsBtn.blur();
+      clearAllAssets();
+    });
+  }
+  if (assetFolderInput) {
+    assetFolderInput.addEventListener("change", async () => {
+      const files = assetFolderInput.files;
+      assetFolderInput.blur();
+      if (!files || files.length === 0) return;
+      const scanned = scanWebkitDirectoryFiles(files);
+      assetFolderInput.value = "";
+      state.desktopFolderId = null;
+      state.desktopFolderAssets = [];
+      state.desktopFolderName = "";
+      state.desktopFolderRevision = "";
+      state.browserDirHandle = null;
+      state.browserFolderName = scanned.folderName;
+      state.browserFolderFiles = scanned.winners;
+      state.excludedCodes.clear();
+      state.extraAddedFiles.clear();
+      await rebuildPreviewAssetMap();
+      if (scanned.warnings.length > 0) showWarnings([], scanned.warnings);
+      statusText.textContent = `已导入文件夹「${state.browserFolderName}」，自动识别 ${scanned.winners.size} 张图片。`;
+    });
+  }
+  if (assetsInput) {
+    assetsInput.addEventListener("change", async () => {
+      const files = Array.from(assetsInput.files || []);
+      assetsInput.blur();
+      assetsInput.value = "";
+      await addExtraAssetFiles(files);
+    });
+  }
+  if (leftAssetsPane) {
+    leftAssetsPane.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      leftAssetsPane.classList.add("drag-over");
+    });
+    leftAssetsPane.addEventListener("dragleave", (e) => {
+      if (!leftAssetsPane.contains(e.relatedTarget)) {
+        leftAssetsPane.classList.remove("drag-over");
       }
-      newPackName.value = "";
-      newPackFiles.value = "";
-      newPackBox.classList.add("hidden");
-      await loadPacks(data.pack.name);
-      statusText.textContent = `已新建并切换到素材包「${data.pack.name}」。`;
-    } catch (err) {
-      showError(`保存素材包失败：${err.message}`);
-    } finally {
-      createPackBtn.disabled = false;
-    }
-  });
-
-  assetsInput.addEventListener("change", async () => {
-    state.uploadedFiles = Array.from(assetsInput.files || []);
-    assetsInput.blur();
-    if (state.uploadedFiles.length === 0) {
-      assetsSummary.textContent = "未选择图片；提交时所有时间段将自动留空。";
-    } else {
-      const names = state.uploadedFiles.slice(0, 6).map((f) => f.name).join("、");
-      const tail = state.uploadedFiles.length > 6 ? ` 等共 ${state.uploadedFiles.length} 个` : `（共 ${state.uploadedFiles.length} 个）`;
-      assetsSummary.textContent = `已选：${names}${tail}`;
-    }
-    await rebuildPreviewAssetMap();
-    updateMissingCheck();
-    scheduleTrackRender();
-    updateOverlayVisual(true);
-  });
+    });
+    leftAssetsPane.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      leftAssetsPane.classList.remove("drag-over");
+      const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length > 0) await addExtraAssetFiles(files);
+    });
+  }
 
   timelineModeTabs.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-mode]");
     if (!btn) return;
-    state.timelineMode = btn.dataset.mode;
-    for (const b of timelineModeTabs.querySelectorAll("button")) {
-      b.classList.toggle("active", b === btn);
-    }
-    tapPanel.classList.toggle("hidden", state.timelineMode !== "tap");
-    filePanel.classList.toggle("hidden", state.timelineMode !== "file");
+    setTimelineMode(btn.dataset.mode);
     setLeftTab("source");
-    updateTapHud();
+    btn.blur();
   });
 
   codeQueueInput.addEventListener("input", parseQueueText);
@@ -2857,16 +3679,20 @@
   });
 
   addManualRowBtn.addEventListener("click", () => {
+    pushTimelineUndoSnapshot();
     const curMs = Math.round((sourceVideo.currentTime || 0) * 1000);
     state.timeline.push({ id: state.nextEntryId++, startMs: curMs, endMs: null, code: "", fromQueue: false });
-    markTimelineDirty();
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
     renderTimelineTable();
     updateOverlayVisual(true);
   });
 
   clearTimelineBtn.addEventListener("click", () => {
+    if (state.timeline.length > 0) pushTimelineUndoSnapshot();
     state.timeline = [];
-    markTimelineDirty();
+    invalidateTimelineCache();
+    setDirtyFlag("timeline", true);
     state.queueCursor = 0;
     updateTapHud();
     renderTimelineTable();
@@ -2880,7 +3706,7 @@
       return;
     }
     hideError();
-    saveTextDownload("timeline.lrc", serializeTimelineAsLrc());
+    saveTimelineToFile({ forceDialog: true, preferredExt: "lrc" });
   });
 
   exportSrtBtn.addEventListener("click", () => {
@@ -2890,7 +3716,7 @@
       return;
     }
     hideError();
-    saveTextDownload("timeline.srt", content);
+    saveTimelineToFile({ forceDialog: true, preferredExt: "srt" });
   });
 
   async function loadTimelineFileIntoTable(file) {
@@ -2899,6 +3725,7 @@
       showError("请先选择一个 .srt / .lrc / .txt 时间轴文件。");
       return;
     }
+    const rawText = await file.text().catch(() => "");
     const fd = new FormData();
     fd.append("srt", file);
     fd.append("preserve_clear_points", "1");
@@ -2910,6 +3737,7 @@
         showError(formatApiError(data, "解析时间轴文件失败"));
         return;
       }
+      if (state.timeline.length > 0) pushTimelineUndoSnapshot();
       state.timeline = (data.events || []).map((ev) => ({
         id: state.nextEntryId++,
         startMs: ev.start_ms,
@@ -2917,7 +3745,16 @@
         code: ev.code,
         fromQueue: false,
       }));
-      markTimelineDirty();
+      const ext = fileExt(file.name);
+      state.preferredSaveFormat = ext === ".srt" ? "srt" : "lrc";
+      state.browserSaveHandle = null;
+      const metaLayout = parseLayoutMetaFromText(rawText);
+      if (metaLayout) {
+        applyLayoutSnapshot(metaLayout);
+        setDirtyFlag("layout", false);
+      }
+      invalidateTimelineCache();
+      setDirtyFlag("timeline", false);
       state.queueCursor = 0;
       setLeftTab("source");
       updateTapHud();
@@ -2930,9 +3767,11 @@
         warningBox.classList.add("hidden");
       }
       if (importedFileHint) {
-        importedFileHint.textContent = `已自动载入「${file.name}」（共 ${state.timeline.length} 条），下方时间表即为当前生效时间轴。`;
+        importedFileHint.textContent = `已自动载入「${file.name}」（共 ${state.timeline.length} 条），空格键播放 / 暂停。`;
       }
-      statusText.textContent = `已自动载入「${file.name}」（${state.timeline.length} 条），可直接微调或换包合成。`;
+      statusText.textContent = metaLayout
+        ? `已载入「${file.name}」（${state.timeline.length} 条）并恢复了保存的贴图排版。`
+        : `已自动载入「${file.name}」（${state.timeline.length} 条），可直接微调或合成导出。`;
     } catch (err) {
       showError(`导入时间轴失败：${err.message}`);
     }
@@ -2954,19 +3793,11 @@
 
   // === Render & One-Click Re-Export ===
   function updateRenderButtonLabel() {
-    if (
-      state.videoSessionId &&
-      state.lastCompletedJobId &&
-      state.assetSource === "pack" &&
-      state.selectedPack &&
-      state.lastRenderedPack &&
-      state.selectedPack !== state.lastRenderedPack
-    ) {
-      renderBtn.textContent = `换包「${state.selectedPack}」一键重新导出`;
-    } else if (state.videoSessionId && state.lastCompletedJobId) {
-      renderBtn.textContent = "重新合成导出 MP4";
+    if (state.isRendering) return;
+    if (state.videoSessionId && state.lastCompletedJobId) {
+      syncRenderButtonPair("重新合成导出 MP4", "重新合成", false);
     } else {
-      renderBtn.textContent = "开始合成视频";
+      syncRenderButtonPair("开始合成视频", "开始合成", false);
     }
   }
 
@@ -2984,7 +3815,7 @@
       if (!resp.ok) {
         clearPolling();
         state.isRendering = false;
-        renderBtn.disabled = false;
+        syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         showError(formatApiError(data, "查询任务进度失败"));
         return;
@@ -2996,9 +3827,9 @@
       if (data.status === "completed") {
         clearPolling();
         state.isRendering = false;
-        renderBtn.disabled = false;
         state.lastCompletedJobId = jobId;
-        state.lastRenderedPack = state.assetSource === "pack" ? state.selectedPack : null;
+        setDirtyFlag("output", true);
+        syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         if (data.output_url) {
           previewVideo.src = `${data.output_url}?t=${Date.now()}`;
@@ -3011,42 +3842,37 @@
       } else if (data.status === "failed") {
         clearPolling();
         state.isRendering = false;
-        renderBtn.disabled = false;
+        syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         showError(data.error || "视频合成失败");
       }
     } catch (err) {
       clearPolling();
       state.isRendering = false;
-      renderBtn.disabled = false;
+      syncDirtyStateToDesktop();
       updateRenderButtonLabel();
       showError(`轮询进度出错：${err.message}`);
     }
   }
 
-  renderBtn.addEventListener("click", async () => {
+  async function triggerStartRender() {
+    if (state.isRendering) return;
     clearPolling();
     hideError();
     warningBox.classList.add("hidden");
 
     if (!state.videoSessionId && !state.sourceFile) {
-      showError("请先在左上角选择一个源视频文件。");
+      showError("请先通过「文件 → 打开源视频」或拖放选择一个源视频。");
       return;
     }
-
     if (state.timeline.length === 0) {
-      showError("还没有时间轴内容：请先用空格打轴，或在「导入文件」里选择 .srt / .lrc 文件。");
-      return;
-    }
-
-    if (state.assetSource === "pack" && !state.selectedPack) {
-      showError("请先选择或新建一个素材包，或切换到「临时多选图」。");
+      showError("还没有时间轴内容：请先导入 .srt / .lrc 文件，或切到「手动打轴」记录时间点。");
       return;
     }
 
     state.isRendering = true;
-    renderBtn.disabled = true;
-    renderBtn.textContent = "合成中 0%";
+    syncDirtyStateToDesktop();
+    syncRenderButtonPair("合成中 0%", "合成 0%", true);
     closeExportDialog();
     if (openResultBtn) openResultBtn.classList.add("hidden");
     previewBox.classList.add("hidden");
@@ -3060,7 +3886,7 @@
       await state.videoUploadPromise;
       if (submitUploadSeq !== state.videoUploadSeq) {
         state.isRendering = false;
-        renderBtn.disabled = false;
+        syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         statusText.textContent = "检测到源视频已切换，已取消上次提交，请确认新视频后重新点击合成。";
         return;
@@ -3075,11 +3901,29 @@
         fd.append("video", state.sourceFile);
       }
       fd.append("srt_text", serializeTimelineForBackend());
-      if (state.assetSource === "pack") {
-        fd.append("pack_name", state.selectedPack);
+
+      if (state.desktopFolderId) {
+        fd.append("asset_folder_id", state.desktopFolderId);
+        if (state.excludedCodes.size > 0) {
+          fd.append("excluded_codes", JSON.stringify(Array.from(state.excludedCodes)));
+        }
+        for (const item of state.extraAddedFiles.values()) {
+          fd.append("assets", item.file, item.filename);
+        }
       } else {
-        for (const f of state.uploadedFiles) fd.append("assets", f);
+        // Browser mode: upload only winning non-excluded files so preview and render stay 100% identical
+        const merged = new Map();
+        for (const [k, item] of state.browserFolderFiles.entries()) {
+          if (!state.excludedCodes.has(k)) merged.set(k, item);
+        }
+        for (const [k, item] of state.extraAddedFiles.entries()) {
+          merged.set(k, item);
+        }
+        for (const item of merged.values()) {
+          fd.append("assets", item.file, item.filename);
+        }
       }
+
       fd.append("x", String(parseInt(xInput.value, 10) || 0));
       fd.append("y", String(parseInt(yInput.value, 10) || 0));
       fd.append("scale_mode", scaleMode.value);
@@ -3102,21 +3946,19 @@
 
     try {
       let { resp, data } = await submitOnce(Boolean(state.videoSessionId));
-      // Transparently fall back to re-uploading sourceFile if server video session expired (B4-04).
-      if (
-        !resp.ok &&
-        data &&
-        data.error_code === "video_session_expired" &&
-        state.sourceFile
-      ) {
+      if (!resp.ok && data && data.error_code === "video_session_expired" && state.sourceFile) {
         state.videoSessionId = null;
         videoCacheHint.textContent = "原视频缓存已过期，正在自动重新上传…";
         ({ resp, data } = await submitOnce(false));
       }
-
+      if (!resp.ok && data && data.error_code === "asset_folder_expired") {
+        state.desktopFolderId = null;
+        state.desktopFolderAssets = [];
+        await rebuildPreviewAssetMap();
+      }
       if (!resp.ok) {
         state.isRendering = false;
-        renderBtn.disabled = false;
+        syncDirtyStateToDesktop();
         updateRenderButtonLabel();
         statusText.textContent = "提交未通过检查";
         showError(formatApiError(data, "提交失败"));
@@ -3129,12 +3971,25 @@
       }
     } catch (err) {
       state.isRendering = false;
-      renderBtn.disabled = false;
+      syncDirtyStateToDesktop();
       updateRenderButtonLabel();
       statusText.textContent = "请求异常";
       showError(`提交任务失败：${err.message}`);
     }
-  });
+  }
+
+  if (renderBtn) {
+    renderBtn.addEventListener("click", () => {
+      renderBtn.blur();
+      triggerStartRender();
+    });
+  }
+  if (compactRenderBtn) {
+    compactRenderBtn.addEventListener("click", () => {
+      compactRenderBtn.blur();
+      triggerStartRender();
+    });
+  }
 
   if (openResultBtn) {
     openResultBtn.addEventListener("click", () => {
@@ -3150,29 +4005,12 @@
   }
   if (exportDialog) {
     exportDialog.addEventListener("click", (e) => {
-      if (e.target === exportDialog) {
-        closeExportDialog();
-      }
+      if (e.target === exportDialog) closeExportDialog();
     });
   }
-
-  saveOutputBtn.addEventListener("click", async () => {
-    if (!state.lastCompletedJobId) return;
-    if (hasPywebviewApi() && typeof window.pywebview.api.save_job_output === "function") {
-      try {
-        const res = await window.pywebview.api.save_job_output(state.lastCompletedJobId);
-        if (res && res.saved) {
-          statusText.textContent = `成品已保存到：${res.path}`;
-        } else if (res && res.error) {
-          showError(res.error);
-        }
-      } catch (err) {
-        showError(`保存失败：${err.message}`);
-      }
-      return;
-    }
-    downloadLink.click();
-  });
+  if (saveOutputBtn) {
+    saveOutputBtn.addEventListener("click", () => saveOutputVideo());
+  }
 
   // === Theme Toggle & Monitor Drag-and-Drop ===
   function applyTheme(theme) {
@@ -3182,9 +4020,7 @@
     } else {
       document.documentElement.removeAttribute("data-theme");
     }
-    if (themeToggleText) {
-      themeToggleText.textContent = isLight ? "深色" : "浅色";
-    }
+    if (themeToggleText) themeToggleText.textContent = isLight ? "深色" : "浅色";
     try {
       localStorage.setItem("musec_ui_theme", isLight ? "light" : "dark");
     } catch (_err) {}
@@ -3230,20 +4066,23 @@
     savedLeftTab = localStorage.getItem("musec_left_tab") || "assets";
     savedInspectorOpen = localStorage.getItem("musec_inspector_open") === "1";
     const hVal = parseInt(localStorage.getItem("musec_tl_height") || "", 10);
-    if (Number.isFinite(hVal) && hVal >= TL_MIN_HEIGHT && hVal <= TL_MAX_HEIGHT) {
-      savedTlHeight = hVal;
-    }
+    if (Number.isFinite(hVal) && hVal >= TL_MIN_HEIGHT && hVal <= TL_MAX_HEIGHT) savedTlHeight = hVal;
   } catch (_err) {}
 
   // === Boot ===
+  restoreLayoutPreference();
+  setDirtyFlag("layout", false);
   setLeftTab(savedLeftTab, false);
+  setTimelineMode("file");
   setInspectorOpen(savedInspectorOpen, false);
   applyTimelineHeight(savedTlHeight, false);
   setTimelineView(savedTlView, false);
   syncScaleInputs();
   parseQueueText();
+  renderAssetGrid();
+  updateAssetSummaryBar();
   renderTimelineTable();
   updateOutputSummary();
+  setupDesktopWindowChrome();
   refreshHealth();
-  loadPacks();
 })();

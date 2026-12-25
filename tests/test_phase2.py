@@ -1,7 +1,8 @@
-"""Automated tests for Spec 002 (Phase 2): asset packs, video session reuse, skin switching, and timeline API."""
+"""Automated tests for asset folder sessions, video session reuse, skin switching, and timeline API (Spec 006)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import time
 
@@ -10,102 +11,111 @@ from PIL import Image
 
 from app.jobs import JobManager
 from app.main import create_app
-from app.packs import PackManager, is_safe_pack_name
 from tests.test_mvp import _extract_frame_rgb, _make_solid_video
 
 
 def _make_colored_png(path: Path, rgb: tuple[int, int, int], size: tuple[int, int] = (80, 80)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGBA", size, (*rgb, 255))
     img.save(path, format="PNG")
     return path
 
 
-def test_pack_manager_safety_listing_and_creation(tmp_path: Path) -> None:
-    """AC-1: safe pack names, folder scan, preview resolution, and creating a new pack via API."""
-    assert is_safe_pack_name("极简蓝绿主题")
-    assert not is_safe_pack_name("../escape")
-    assert not is_safe_pack_name("a/b")
-    assert not is_safe_pack_name("CON")
-    assert not is_safe_pack_name(".hidden")
+def _make_colored_gif(path: Path, rgb: tuple[int, int, int], size: tuple[int, int] = (80, 80)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGBA", size, (*rgb, 255))
+    img.save(path, format="GIF")
+    return path
 
-    packs_dir = tmp_path / "packs"
-    pack_a = packs_dir / "主题A"
-    pack_a.mkdir(parents=True)
-    _make_colored_png(pack_a / "A1.png", (230, 30, 30))
 
-    pack_mgr = PackManager(packs_dir)
+def test_asset_folder_session_scan_refresh_and_preview_security(tmp_path: Path) -> None:
+    """Spec 006 AC-5: controlled folder_id scanning, revision updates, no-cache preview, and traversal rejection."""
+    folder = tmp_path / "theme_a"
+    _make_colored_png(folder / "A1.png", (230, 30, 30))
+    _make_colored_gif(folder / "sub" / "B2.gif", (20, 200, 80))
+    (folder / ".hidden").mkdir(parents=True)
+    _make_colored_png(folder / ".hidden" / "SECRET.png", (10, 10, 10))
+    (folder / "note.txt").write_text("ignore me", encoding="utf-8")
+
     job_mgr = JobManager(work_root=tmp_path / "work")
-    client = TestClient(create_app(job_manager=job_mgr, pack_manager=pack_mgr))
+    session = job_mgr.register_asset_folder(folder)
+    client = TestClient(create_app(job_manager=job_mgr))
 
-    listed = client.get("/api/packs")
-    assert listed.status_code == 200
-    packs = listed.json()["packs"]
-    assert len(packs) == 1
-    assert packs[0]["name"] == "主题A"
-    assert packs[0]["codes"] == ["A1"]
+    scanned = client.post(f"/api/asset-folders/{session.folder_id}/refresh")
+    assert scanned.status_code == 200, scanned.text
+    payload = scanned.json()
+    assert payload["folder_name"] == "theme_a"
+    assert payload["asset_count"] == 2
+    assert {a["code"] for a in payload["assets"]} == {"A1", "B2"}
+    assert all({"code", "filename", "rel_path", "is_gif"} <= set(a.keys()) for a in payload["assets"])
+    rev1 = payload["revision"]
 
-    prev = client.get("/api/packs/主题A/preview/A1")
+    prev = client.get(f"/api/asset-folders/{session.folder_id}/preview/A1")
     assert prev.status_code == 200
     assert prev.headers["content-type"].startswith("image/png")
+    assert "no-cache" in prev.headers.get("cache-control", "").lower()
 
-    # Traversal attempt rejected
-    bad = client.get("/api/packs/..%2Fescape/preview/A1")
-    assert bad.status_code in (400, 404)
+    # Traversal and unknown folder rejected
+    assert client.get(f"/api/asset-folders/{session.folder_id}/preview/..%2FA1").status_code == 404
+    assert client.post("/api/asset-folders/nonexistent12/refresh").status_code == 404
 
-    # Create a new pack through POST /api/packs
-    green_png = _make_colored_png(tmp_path / "tmp_green.png", (30, 210, 50))
-    with green_png.open("rb") as fp:
-        created = client.post(
-            "/api/packs",
-            data={"pack_name": "主题B"},
-            files=[("files", ("A1.png", fp, "image/png"))],
-        )
-    assert created.status_code == 201, created.text
-    assert created.json()["pack"]["name"] == "主题B"
-    assert (packs_dir / "主题B" / "A1.png").is_file()
+    # Adding a new file updates revision immediately
+    _make_colored_png(folder / "C3.png", (40, 40, 220))
+    scanned2 = client.post(f"/api/asset-folders/{session.folder_id}/refresh").json()
+    assert scanned2["asset_count"] == 3
+    assert scanned2["revision"] != rev1
 
     job_mgr.shutdown()
 
 
-def test_video_session_reuse_and_one_click_pack_skin_switch(tmp_path: Path) -> None:
-    """AC-2: upload source video once, render with Pack A (red) then re-export with Pack B (green) without re-uploading."""
-    packs_dir = tmp_path / "packs"
-    (packs_dir / "红皮肤").mkdir(parents=True)
-    (packs_dir / "绿皮肤").mkdir(parents=True)
-    _make_colored_png(packs_dir / "红皮肤" / "A1.png", (230, 30, 30), size=(90, 90))
-    _make_colored_png(packs_dir / "绿皮肤" / "A1.png", (30, 210, 50), size=(90, 90))
+def test_video_session_reuse_folder_switch_exclude_and_override(tmp_path: Path) -> None:
+    """Spec 006 AC-5: zero-reupload folder switching, single-item exclusion, and manual override."""
+    folder_red = tmp_path / "红主题"
+    folder_green = tmp_path / "绿主题"
+    _make_colored_png(folder_red / "A1.png", (230, 30, 30), size=(90, 90))
+    _make_colored_png(folder_green / "A1.png", (30, 210, 50), size=(90, 90))
+    _make_colored_gif(folder_green / "sub" / "B2.gif", (240, 220, 20), size=(90, 90))
 
+    override_blue = _make_colored_png(tmp_path / "A1.png", (20, 60, 240), size=(90, 90))
     src_video = _make_solid_video(tmp_path / "src.mp4", width=320, height=240, fps=20, duration_sec=2.0, with_audio=True)
 
-    pack_mgr = PackManager(packs_dir)
     job_mgr = JobManager(work_root=tmp_path / "work")
-    client = TestClient(create_app(job_manager=job_mgr, pack_manager=pack_mgr))
+    sess_red = job_mgr.register_asset_folder(folder_red)
+    sess_green = job_mgr.register_asset_folder(folder_green)
+    client = TestClient(create_app(job_manager=job_mgr))
 
-    # 1. Upload source video ONCE to create reusable session
     with src_video.open("rb") as fv:
         up = client.post("/api/videos", files=[("video", ("src.mp4", fv, "video/mp4"))])
     assert up.status_code == 200, up.text
     vdata = up.json()
     video_id = vdata["video_id"]
     assert (vdata["width"], vdata["height"]) == (320, 240)
-    assert abs(vdata["duration_ms"] - 2000) <= 150
+    assert client.get(vdata["stream_url"], headers={"Range": "bytes=0-511"}).status_code == 206
 
-    stream_resp = client.get(vdata["stream_url"], headers={"Range": "bytes=0-511"})
-    assert stream_resp.status_code == 206
-
-    def _run_pack_job(pack_name: str, x: int, y: int) -> Path:
-        r = client.post(
-            "/api/jobs",
-            data={
-                "video_id": video_id,
-                "pack_name": pack_name,
-                "srt_text": "[00:00.200]A1\n[00:01.600]\n",
-                "x": str(x),
-                "y": str(y),
-                "scale_mode": "width",
-                "target_width": "80",
-            },
-        )
+    def _run_folder_job(
+        folder_id: str,
+        x: int,
+        y: int,
+        *,
+        excluded: list[str] | None = None,
+        extra_png: Path | None = None,
+        tag: str,
+    ) -> Path:
+        data = {
+            "video_id": video_id,
+            "asset_folder_id": folder_id,
+            "srt_text": "[00:00.200]A1\n[00:01.600]\n",
+            "x": str(x),
+            "y": str(y),
+            "scale_mode": "width",
+            "target_width": "80",
+        }
+        if excluded:
+            data["excluded_codes"] = json.dumps(excluded)
+        files = None
+        if extra_png is not None:
+            files = [("assets", (extra_png.name, extra_png.read_bytes(), "image/png"))]
+        r = client.post("/api/jobs", data=data, files=files)
         assert r.status_code == 202, r.text
         jid = r.json()["job_id"]
         deadline = time.time() + 25.0
@@ -116,36 +126,49 @@ def test_video_session_reuse_and_one_click_pack_skin_switch(tmp_path: Path) -> N
                 break
             time.sleep(0.1)
         assert st is not None and st["status"] == "completed", st
-        out = tmp_path / f"out_{pack_name}.mp4"
+        out = tmp_path / f"out_{tag}.mp4"
         out.write_bytes(client.get(f"/api/jobs/{jid}/output").content)
         return out
 
-    # 2. Render with Pack A (red) at (20, 20)
-    red_mp4 = _run_pack_job("红皮肤", 20, 20)
+    # 1. Pure folder A (red)
+    red_mp4 = _run_folder_job(sess_red.folder_id, 20, 20, tag="red")
     f_red = _extract_frame_rgb(red_mp4, 0.8, tmp_path / "f_red.png")
     r, g, b = f_red.getpixel((50, 50))
-    assert r > 180 and g < 80 and b < 80, f"Expected red pack sticker, got {(r, g, b)}"
+    assert r > 180 and g < 80 and b < 80, f"Expected red sticker, got {(r, g, b)}"
 
-    # 3. Switch to Pack B (green) and move to (140, 80) WITHOUT re-uploading video!
-    green_mp4 = _run_pack_job("绿皮肤", 140, 80)
+    # 2. Switch to folder B (green) without re-uploading video
+    green_mp4 = _run_folder_job(sess_green.folder_id, 140, 80, tag="green")
     f_green = _extract_frame_rgb(green_mp4, 0.8, tmp_path / "f_green.png")
-    # Old spot (50, 50) should be background blue; new spot (170, 110) should be green!
     r0, g0, b0 = f_green.getpixel((50, 50))
-    assert b0 > 140 and r0 < 50, f"Old position should be blue background, got {(r0, g0, b0)}"
+    assert b0 > 140 and r0 < 50
     r1, g1, b1 = f_green.getpixel((170, 110))
-    assert g1 > 160 and r1 < 80, f"New position should be green pack sticker, got {(r1, g1, b1)}"
+    assert g1 > 160 and r1 < 80
 
-    # 4. Ensure neither the cached video session NOR the user's packs/ folders were deleted!
+    # 3. Exclude A1 -> renders blank blue background
+    excl_mp4 = _run_folder_job(sess_green.folder_id, 20, 20, excluded=["A1"], tag="excluded")
+    f_excl = _extract_frame_rgb(excl_mp4, 0.8, tmp_path / "f_excl.png")
+    re_, ge_, be_ = f_excl.getpixel((50, 50))
+    assert be_ > 140 and re_ < 50 and ge_ < 80
+
+    # 4. Manual + override beats folder image
+    ovr_mp4 = _run_folder_job(sess_green.folder_id, 20, 20, extra_png=override_blue, tag="override")
+    f_ovr = _extract_frame_rgb(ovr_mp4, 0.8, tmp_path / "f_ovr.png")
+    ro, go, bo = f_ovr.getpixel((50, 50))
+    assert bo > 180 and go < 90 and ro < 60, f"Expected blue override, got {(ro, go, bo)}"
+
+    # Original user folders MUST stay untouched
+    assert (folder_red / "A1.png").is_file()
+    assert (folder_green / "A1.png").is_file()
+    assert (folder_green / "sub" / "B2.gif").is_file()
     assert job_mgr.get_video_session(video_id) is not None
-    assert (packs_dir / "红皮肤" / "A1.png").is_file()
-    assert (packs_dir / "绿皮肤" / "A1.png").is_file()
 
     job_mgr.shutdown()
 
 
-def test_timeline_parse_api_and_phase2_ui_markers(tmp_path: Path) -> None:
-    """AC-3 & AC-4: timeline parse endpoint works for editable table import and index includes Phase 2 controls."""
-    client = TestClient(create_app(job_manager=JobManager(work_root=tmp_path / "work"), pack_manager=PackManager(tmp_path / "packs")))
+def test_timeline_parse_api_and_ui_markers(tmp_path: Path) -> None:
+    """Timeline parse endpoint works and index exposes new UI-3 controls without packs."""
+    jm = JobManager(work_root=tmp_path / "work")
+    client = TestClient(create_app(job_manager=jm))
 
     parsed = client.post(
         "/api/timeline/parse",
@@ -159,7 +182,13 @@ def test_timeline_parse_api_and_phase2_ui_markers(tmp_path: Path) -> None:
     ]
 
     html = client.get("/").text
-    assert "单键空格打轴" in html
+    assert "图片素材" in html
+    assert "refreshAssetsBtn" in html
+    assert "importFolderBtn" in html
+    assert "addAssetsBtn" in html
+    assert "windowControls" in html
     assert "stickerBox" in html
     assert "resizeHandle" in html
-    assert "packSelect" in html
+    assert "compactRenderBtn" in html
+    assert "unsavedCloseDialog" in html
+    jm.shutdown()

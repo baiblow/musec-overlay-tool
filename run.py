@@ -3,8 +3,9 @@
 Default behavior (`--mode auto`):
 - Starts the local FastAPI service on a free localhost port.
 - Waits until `/api/health` responds 200 OK.
-- Opens a native desktop window via `pywebview` (with native Save-As dialogs and no
-  console window in packaged builds).
+- Opens a native frameless desktop window via `pywebview` (Photoshop-style unified topbar,
+  Win32 120Hz drag/resize loops, taskbar-safe maximize, native folder/save dialogs, and
+  unsaved-changes close guard).
 - Automatically falls back to opening the system browser if WebView2 / pywebview
   is unavailable (or when `--mode browser` is specified).
 - Supports `--no-browser` / `--no-window` for headless server or automated testing.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from ctypes import wintypes
 from pathlib import Path
 import shutil
 import sys
@@ -26,12 +28,10 @@ import uvicorn
 
 from app.jobs import JobManager
 from app.main import create_app
-from app.packs import PackManager
 from app.renderer import terminate_active_ffmpeg_processes
 from app.runtime import (
     find_available_port,
     get_log_file,
-    get_packs_dir,
     is_frozen,
     resolve_ffmpeg,
     resolve_ffprobe,
@@ -84,15 +84,409 @@ def _normalize_dialog_path(result: object) -> str | None:
     return None
 
 
+def _get_cursor_pos() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+    return int(pt.x), int(pt.y)
+
+
+def _get_window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    rect = wintypes.RECT()
+    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+
+
+def _is_primary_mouse_down() -> bool:
+    swapped = bool(ctypes.windll.user32.GetSystemMetrics(23))  # SM_SWAPBUTTON
+    vk = 0x02 if swapped else 0x01  # VK_RBUTTON : VK_LBUTTON
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+def _set_window_pos_no_zorder(hwnd: int, x: int, y: int, w: int, h: int) -> None:
+    swp_nozorder = 0x0004
+    swp_noactivate = 0x0010
+    ctypes.windll.user32.SetWindowPos(
+        hwnd,
+        0,
+        int(x),
+        int(y),
+        int(w),
+        int(h),
+        swp_nozorder | swp_noactivate,
+    )
+
+
+def _choose_timeline_content(dest: Path, lrc_content: str, srt_content: str | None) -> str:
+    if dest.suffix.lower() == ".srt" and srt_content is not None:
+        return srt_content
+    return lrc_content
+
+
 class DesktopApi:
-    """Bridge exposed to window.pywebview.api for native Save-As file dialogs."""
+    """Bridge exposed to window.pywebview.api for frameless window control, dialogs, and close guard."""
+
+    _VALID_EDGES = frozenset({"n", "s", "e", "w", "ne", "nw", "se", "sw"})
 
     def __init__(self, job_manager: JobManager) -> None:
         self._job_manager = job_manager
         self._window = None
+        self._lock = threading.Lock()
+        self._is_maximized = False
+        self._normal_bounds: tuple[int, int, int, int] | None = None
+        self._pointer_loop_active = False
+        self._applying_bounds = False
+        self._last_saved_timeline_path: Path | None = None
+        self._dirty_state = {
+            "timelineDirty": False,
+            "layoutDirty": False,
+            "unsavedOutput": False,
+            "isRendering": False,
+        }
+        self._allow_close = False
 
     def bind_window(self, window) -> None:
         self._window = window
+
+    def _get_native_form(self):
+        if self._window is None:
+            return None
+        return getattr(self._window, "native", None)
+
+    def _get_hwnd(self) -> int | None:
+        form = self._get_native_form()
+        if form is None:
+            return None
+        handle = getattr(form, "Handle", None)
+        if handle is None:
+            return None
+        try:
+            return int(handle.ToInt64())
+        except Exception:
+            try:
+                return int(handle.ToInt32())
+            except Exception:
+                return None
+
+    def _invoke_ui(self, fn) -> None:
+        form = self._get_native_form()
+        if form is None:
+            return
+        try:
+            import clr  # noqa: F401
+            from System import Action
+
+            if getattr(form, "InvokeRequired", False):
+                form.Invoke(Action(fn))
+            else:
+                fn()
+        except Exception:
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _notify_max_state(self, maximized: bool) -> None:
+        win = self._window
+        if win is None or not hasattr(win, "evaluate_js"):
+            return
+        flag = "true" if maximized else "false"
+
+        def _worker() -> None:
+            try:
+                win.evaluate_js(f"window.__gvmtctSyncMaxState && window.__gvmtctSyncMaxState({flag})")
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_working_area_maximize(self) -> bool:
+        form = self._get_native_form()
+        if form is None:
+            return False
+        result_holder = {"maximized": self._is_maximized}
+
+        def _do() -> None:
+            import System.Windows.Forms as WinForms
+            from System.Drawing import Rectangle
+
+            self._applying_bounds = True
+            try:
+                if not self._is_maximized:
+                    b = form.Bounds
+                    if b.Width > 100 and b.Height > 100:
+                        self._normal_bounds = (int(b.X), int(b.Y), int(b.Width), int(b.Height))
+                if form.WindowState != WinForms.FormWindowState.Normal:
+                    form.WindowState = WinForms.FormWindowState.Normal
+                wa = WinForms.Screen.FromControl(form).WorkingArea
+                form.Bounds = Rectangle(int(wa.X), int(wa.Y), int(wa.Width), int(wa.Height))
+                self._is_maximized = True
+                result_holder["maximized"] = True
+            finally:
+                self._applying_bounds = False
+
+        self._invoke_ui(_do)
+        return result_holder["maximized"]
+
+    def _apply_restore(self, target_bounds: tuple[int, int, int, int] | None = None) -> bool:
+        form = self._get_native_form()
+        if form is None:
+            return False
+        result_holder = {"maximized": self._is_maximized}
+
+        def _do() -> None:
+            import System.Windows.Forms as WinForms
+            from System.Drawing import Rectangle
+
+            self._applying_bounds = True
+            try:
+                if form.WindowState != WinForms.FormWindowState.Normal:
+                    form.WindowState = WinForms.FormWindowState.Normal
+                bounds = target_bounds or self._normal_bounds
+                if bounds is not None:
+                    x, y, w, h = bounds
+                    form.Bounds = Rectangle(int(x), int(y), int(w), int(h))
+                self._is_maximized = False
+                result_holder["maximized"] = False
+            finally:
+                self._applying_bounds = False
+
+        self._invoke_ui(_do)
+        return result_holder["maximized"]
+
+    def on_window_shown(self) -> None:
+        """Attach WinForms Resize guard so external Win+Up maximize never covers the taskbar."""
+        if sys.platform != "win32":
+            return
+        form = self._get_native_form()
+        if form is None or not hasattr(form, "Resize"):
+            return
+
+        def _on_resize(_sender, _args) -> None:
+            if self._applying_bounds:
+                return
+            try:
+                import System.Windows.Forms as WinForms
+
+                if form.WindowState == WinForms.FormWindowState.Maximized:
+                    # Defer out of the Resize callback to avoid re-entrant WinForms issues.
+                    def _fix() -> None:
+                        if self._apply_working_area_maximize():
+                            self._notify_max_state(True)
+
+                    threading.Thread(target=_fix, daemon=True).start()
+            except Exception:
+                pass
+
+        try:
+            form.Resize += _on_resize
+        except Exception:
+            pass
+
+    def _has_unsaved_or_busy(self) -> bool:
+        with self._lock:
+            return any(self._dirty_state.values())
+
+    def set_dirty_state(self, state_dict: object) -> dict:
+        if isinstance(state_dict, dict):
+            with self._lock:
+                for key in ("timelineDirty", "layoutDirty", "unsavedOutput", "isRendering"):
+                    if key in state_dict:
+                        self._dirty_state[key] = bool(state_dict[key])
+        return {"ok": True}
+
+    def on_window_closing(self) -> bool:
+        """Intercept Alt+F4 / taskbar close when unsaved work or rendering is active."""
+        with self._lock:
+            if self._allow_close:
+                return True
+            should_guard = any(self._dirty_state.values())
+        if not should_guard:
+            return True
+
+        win = self._window
+        if win is not None and hasattr(win, "evaluate_js"):
+            def _prompt() -> None:
+                try:
+                    win.evaluate_js("window.__gvmtctRequestClose && window.__gvmtctRequestClose()")
+                except Exception:
+                    pass
+
+            # Never call evaluate_js synchronously inside WinForms FormClosing (prevents UI deadlock).
+            threading.Thread(target=_prompt, daemon=True).start()
+        return False
+
+    def window_is_maximized(self) -> dict:
+        return {"maximized": self._is_maximized}
+
+    def window_minimize(self) -> dict:
+        if self._window is not None and hasattr(self._window, "minimize"):
+            self._window.minimize()
+        return {"ok": True}
+
+    def window_toggle_maximize(self) -> dict:
+        if sys.platform != "win32" or self._get_native_form() is None:
+            return {"maximized": self._is_maximized}
+        if self._is_maximized:
+            maximized = self._apply_restore()
+        else:
+            maximized = self._apply_working_area_maximize()
+        self._notify_max_state(maximized)
+        return {"maximized": maximized}
+
+    def window_close(self, force: bool = False) -> dict:
+        if not force and self._has_unsaved_or_busy():
+            return {"closed": False, "guarded": True}
+        with self._lock:
+            self._allow_close = True
+        if self._window is not None and hasattr(self._window, "destroy"):
+            self._window.destroy()
+        return {"closed": True}
+
+    def window_start_drag(self, mouse_ratio_x: float = 0.5) -> dict:
+        """120Hz Win32 native drag loop (avoids WebView2 cross-process ReleaseCapture failure)."""
+        if sys.platform != "win32":
+            return {"ok": False}
+        hwnd = self._get_hwnd()
+        if not hwnd:
+            return {"ok": False}
+        with self._lock:
+            if self._pointer_loop_active:
+                return {"ok": False}
+            self._pointer_loop_active = True
+
+        ratio = 0.5
+        try:
+            ratio = max(0.05, min(0.95, float(mouse_ratio_x)))
+        except (TypeError, ValueError):
+            pass
+
+        def _loop() -> None:
+            try:
+                start_cx, start_cy = _get_cursor_pos()
+                left, top, right, bottom = _get_window_rect(hwnd)
+                cur_w = max(100, right - left)
+                cur_h = max(100, bottom - top)
+                dragged = False
+                was_max = self._is_maximized
+                offset_x = start_cx - left
+                offset_y = start_cy - top
+
+                while _is_primary_mouse_down():
+                    cx, cy = _get_cursor_pos()
+                    if not dragged:
+                        if abs(cx - start_cx) < 3 and abs(cy - start_cy) < 3:
+                            time.sleep(0.008)
+                            continue
+                        dragged = True
+                        if was_max:
+                            norm = self._normal_bounds
+                            if norm is not None:
+                                _, _, nw, nh = norm
+                            else:
+                                nw, nh = max(960, int(cur_w * 0.78)), max(680, int(cur_h * 0.78))
+                            new_left = int(cx - nw * ratio)
+                            new_top = max(0, int(cy - 16))
+                            self._apply_restore((new_left, new_top, nw, nh))
+                            self._notify_max_state(False)
+                            was_max = False
+                            cur_w, cur_h = nw, nh
+                            offset_x = cx - new_left
+                            offset_y = cy - new_top
+                    _set_window_pos_no_zorder(hwnd, cx - offset_x, cy - offset_y, cur_w, cur_h)
+                    time.sleep(0.008)
+
+                if dragged and not was_max:
+                    _cx, cy = _get_cursor_pos()
+                    form = self._get_native_form()
+                    if form is not None:
+                        try:
+                            import System.Windows.Forms as WinForms
+
+                            wa = WinForms.Screen.FromControl(form).WorkingArea
+                            if cy <= int(wa.Top) + 4:
+                                maximized = self._apply_working_area_maximize()
+                                self._notify_max_state(maximized)
+                        except Exception:
+                            pass
+            finally:
+                with self._lock:
+                    self._pointer_loop_active = False
+
+        threading.Thread(target=_loop, daemon=True).start()
+        return {"ok": True}
+
+    def window_start_resize(self, edge: str) -> dict:
+        """120Hz Win32 native 8-direction resize loop honoring MinimumSize."""
+        if sys.platform != "win32":
+            return {"ok": False}
+        direction = str(edge or "").strip().lower()
+        if direction not in self._VALID_EDGES:
+            return {"ok": False}
+        if self._is_maximized:
+            return {"ok": False}
+        hwnd = self._get_hwnd()
+        form = self._get_native_form()
+        if not hwnd or form is None:
+            return {"ok": False}
+        with self._lock:
+            if self._pointer_loop_active:
+                return {"ok": False}
+            self._pointer_loop_active = True
+
+        try:
+            min_size = getattr(form, "MinimumSize", None)
+            min_w = max(480, int(min_size.Width)) if min_size is not None else 960
+            min_h = max(360, int(min_size.Height)) if min_size is not None else 680
+        except Exception:
+            min_w, min_h = 960, 680
+
+        def _loop() -> None:
+            try:
+                start_cx, start_cy = _get_cursor_pos()
+                left, top, right, bottom = _get_window_rect(hwnd)
+                while _is_primary_mouse_down():
+                    cx, cy = _get_cursor_pos()
+                    dx = cx - start_cx
+                    dy = cy - start_cy
+                    new_l, new_t, new_r, new_b = left, top, right, bottom
+                    if "w" in direction:
+                        new_l = min(right - min_w, left + dx)
+                    if "e" in direction:
+                        new_r = max(left + min_w, right + dx)
+                    if "n" in direction:
+                        new_t = min(bottom - min_h, top + dy)
+                    if "s" in direction:
+                        new_b = max(top + min_h, bottom + dy)
+                    _set_window_pos_no_zorder(hwnd, new_l, new_t, new_r - new_l, new_b - new_t)
+                    time.sleep(0.008)
+            finally:
+                with self._lock:
+                    self._pointer_loop_active = False
+
+        threading.Thread(target=_loop, daemon=True).start()
+        return {"ok": True}
+
+    def pick_asset_folder(self) -> dict:
+        """Open native folder picker and register the user-approved folder under a random folder_id."""
+        import webview
+
+        if self._window is None:
+            return {"cancelled": True, "error": "桌面窗口未初始化。"}
+
+        folder_kind = getattr(webview, "FileDialog", None)
+        dialog_type = folder_kind.FOLDER if folder_kind is not None else webview.FOLDER_DIALOG
+        chosen = self._window.create_file_dialog(dialog_type)
+        folder_str = _normalize_dialog_path(chosen)
+        if not folder_str:
+            return {"cancelled": True}
+        try:
+            session = self._job_manager.register_asset_folder(Path(folder_str))
+            payload = self._job_manager.scan_asset_folder(session.folder_id)
+            if payload is None:
+                return {"cancelled": False, "error": "无法读取所选文件夹。"}
+            return {"cancelled": False, **payload}
+        except Exception as exc:
+            return {"cancelled": False, "error": f"导入文件夹失败：{exc}"}
 
     def save_job_output(self, job_id: str) -> dict:
         import webview
@@ -121,7 +515,12 @@ class DesktopApi:
         shutil.copy2(record.output_path, dest)
         return {"saved": True, "path": str(dest)}
 
-    def save_text_file(self, filename: str, content: str) -> dict:
+    def save_text_file(
+        self,
+        filename: str,
+        lrc_content: str,
+        srt_content: str | None = None,
+    ) -> dict:
         import webview
 
         if self._window is None:
@@ -130,9 +529,9 @@ class DesktopApi:
         safe_name = Path(filename).name or "timeline.lrc"
         ext = Path(safe_name).suffix.lower()
         file_types = (
-            ("LRC 单时间戳文件 (*.lrc)", "所有文件 (*.*)")
-            if ext == ".lrc"
-            else ("SRT 字幕时间轴 (*.srt)", "所有文件 (*.*)")
+            ("SRT 字幕时间轴 (*.srt)", "LRC 单时间戳文件 (*.lrc)", "所有文件 (*.*)")
+            if ext == ".srt"
+            else ("LRC 单时间戳文件 (*.lrc)", "SRT 字幕时间轴 (*.srt)", "所有文件 (*.*)")
         )
         save_kind = getattr(webview, "FileDialog", None)
         dialog_type = save_kind.SAVE if save_kind is not None else webview.SAVE_DIALOG
@@ -146,9 +545,32 @@ class DesktopApi:
             return {"saved": False, "cancelled": True}
 
         dest = Path(dest_str)
+        if not dest.suffix:
+            dest = dest.with_suffix(ext if ext in (".lrc", ".srt") else ".lrc")
         dest.parent.mkdir(parents=True, exist_ok=True)
+        content = _choose_timeline_content(dest, lrc_content, srt_content)
         dest.write_text(content, encoding="utf-8")
-        return {"saved": True, "path": str(dest)}
+        with self._lock:
+            self._last_saved_timeline_path = dest
+        return {"saved": True, "path": str(dest), "format": dest.suffix.lower().lstrip(".")}
+
+    def save_text_to_saved_path(
+        self,
+        lrc_content: str,
+        srt_content: str | None = None,
+    ) -> dict:
+        """Silently overwrite the exact timeline file previously chosen via save_text_file."""
+        with self._lock:
+            dest = self._last_saved_timeline_path
+        if dest is None:
+            return {"saved": False, "needs_dialog": True}
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            content = _choose_timeline_content(dest, lrc_content, srt_content)
+            dest.write_text(content, encoding="utf-8")
+            return {"saved": True, "path": str(dest), "format": dest.suffix.lower().lstrip(".")}
+        except OSError as exc:
+            return {"saved": False, "error": f"保存失败：{exc}"}
 
 
 def _build_uvicorn_config(fastapi_app, host: str, port: int) -> uvicorn.Config:
@@ -163,7 +585,7 @@ def _build_uvicorn_config(fastapi_app, host: str, port: int) -> uvicorn.Config:
 
 
 def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManager) -> bool:
-    """Launch native pywebview window. Returns False if pywebview/GUI cannot start.
+    """Launch native frameless pywebview window. Returns False if pywebview/GUI cannot start.
 
     Only signals `server.should_exit = True` when the desktop window actually opened and
     closed normally; initialization failures leave the local HTTP server running so
@@ -184,9 +606,18 @@ def _run_desktop_window(url: str, server: uvicorn.Server, job_manager: JobManage
             width=1320,
             height=860,
             min_size=(960, 680),
+            frameless=True,
+            easy_drag=False,
+            background_color="#17191e",
             text_select=True,
         )
         api.bind_window(window)
+        events = getattr(window, "events", None)
+        if events is not None:
+            if hasattr(events, "closing"):
+                events.closing += api.on_window_closing
+            if hasattr(events, "shown"):
+                events.shown += api.on_window_shown
         webview.start()
         server.should_exit = True
         return True
@@ -226,12 +657,10 @@ def main() -> None:
 
         ffmpeg = resolve_ffmpeg()
         ffprobe = resolve_ffprobe()
-        packs_dir = get_packs_dir()
 
         print("=" * 60)
         print("  GVMTCT — 通用视频素材贴图合成工具")
         print(f"  访问地址: {url}")
-        print(f"  素材包目录: {packs_dir}")
         print(f"  FFmpeg  : {'已就绪 (' + ffmpeg.source + ')' if ffmpeg.available else '未找到!'}")
         print(f"  FFprobe : {'已就绪 (' + ffprobe.source + ')' if ffprobe.available else '未找到!'}")
         print("=" * 60)
@@ -245,7 +674,6 @@ def main() -> None:
             return
 
         job_manager = JobManager()
-        pack_manager = PackManager(packs_dir)
         browser_shutdown_enabled = {"enabled": args.mode == "browser" and not args.headless}
         server_holder: dict[str, uvicorn.Server | None] = {"server": None}
 
@@ -257,7 +685,6 @@ def main() -> None:
 
         fastapi_app = create_app(
             job_manager=job_manager,
-            pack_manager=pack_manager,
             shutdown_callback=_request_server_shutdown,
             can_shutdown=lambda: browser_shutdown_enabled["enabled"],
         )

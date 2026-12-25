@@ -1,11 +1,10 @@
-"""Regression tests for Spec 004 Batch 5 launcher & graceful shutdown (B5-01, B5-02)."""
+"""Regression tests for Spec 004 Batch 5 + Spec 006 DesktopApi close guard and silent overwrite."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import sys
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,13 +12,11 @@ from fastapi.testclient import TestClient
 
 from app.jobs import JobManager
 from app.main import create_app
-from app.packs import PackManager
 import run as run_mod
 
 
 def test_b5_01_desktop_init_failure_does_not_kill_local_server() -> None:
     """B5-01: when webview create_window/start fails, server.should_exit must remain False for browser fallback."""
-    # Case 1: create_window raises
     server1 = SimpleNamespace(should_exit=False)
     bad_wv1 = SimpleNamespace(
         settings={},
@@ -30,7 +27,6 @@ def test_b5_01_desktop_init_failure_does_not_kill_local_server() -> None:
         assert run_mod._run_desktop_window("http://127.0.0.1:8000", server1, None) is False  # type: ignore[arg-type]
     assert server1.should_exit is False
 
-    # Case 2: start() raises
     server2 = SimpleNamespace(should_exit=False)
     bad_wv2 = SimpleNamespace(
         settings={},
@@ -41,16 +37,20 @@ def test_b5_01_desktop_init_failure_does_not_kill_local_server() -> None:
         assert run_mod._run_desktop_window("http://127.0.0.1:8000", server2, None) is False  # type: ignore[arg-type]
     assert server2.should_exit is False
 
-    # Case 3: normal open & close MUST set server.should_exit = True
     server3 = SimpleNamespace(should_exit=False)
-    good_wv = SimpleNamespace(
-        settings={},
-        create_window=lambda **kw: object(),
-        start=lambda: None,
-    )
+    captured_kwargs: dict = {}
+
+    def _create(**kw):
+        captured_kwargs.update(kw)
+        return object()
+
+    good_wv = SimpleNamespace(settings={}, create_window=_create, start=lambda: None)
     with patch.dict(sys.modules, {"webview": good_wv}):
         assert run_mod._run_desktop_window("http://127.0.0.1:8000", server3, None) is True  # type: ignore[arg-type]
     assert server3.should_exit is True
+    assert captured_kwargs.get("frameless") is True
+    assert captured_kwargs.get("easy_drag") is False
+    assert captured_kwargs.get("background_color") == "#17191e"
 
 
 def test_b5_02_interruptible_wait_and_browser_shutdown_wiring(tmp_path: Path) -> None:
@@ -73,7 +73,6 @@ def test_b5_02_interruptible_wait_and_browser_shutdown_wiring(tmp_path: Path) ->
     run_mod._wait_server_thread_interruptible(ft, fake_server)  # type: ignore[arg-type]
     assert fake_server.should_exit is True
 
-    # Browser fallback dynamic toggle triggers server.should_exit via /api/shutdown
     srv = SimpleNamespace(should_exit=False)
     done = threading.Event()
     enabled = {"value": False}
@@ -86,7 +85,6 @@ def test_b5_02_interruptible_wait_and_browser_shutdown_wiring(tmp_path: Path) ->
     client = TestClient(
         create_app(
             job_manager=jm,
-            pack_manager=PackManager(tmp_path / "p"),
             shutdown_callback=_shutdown,
             can_shutdown=lambda: enabled["value"],
         )
@@ -97,4 +95,51 @@ def test_b5_02_interruptible_wait_and_browser_shutdown_wiring(tmp_path: Path) ->
     assert client.post("/api/shutdown").status_code == 200
     assert done.wait(timeout=2.0)
     assert srv.should_exit is True
+    jm.shutdown()
+
+
+def test_spec006_desktop_api_close_guard_and_safe_silent_save(tmp_path: Path) -> None:
+    """Spec 006 AC-9: DesktopApi blocks close when dirty and only overwrites user-chosen saved path."""
+    jm = JobManager(work_root=tmp_path / "w")
+    api = run_mod.DesktopApi(jm)
+    js_called = threading.Event()
+    destroyed = {"count": 0}
+    target_srt = tmp_path / "saved.srt"
+
+    fake_win = SimpleNamespace(
+        evaluate_js=lambda script: js_called.set() if "__gvmtctRequestClose" in script else None,
+        destroy=lambda: destroyed.__setitem__("count", destroyed["count"] + 1),
+        create_file_dialog=lambda *args, **kwargs: (str(target_srt),),
+    )
+    api.bind_window(fake_win)
+
+    # Clean state allows close immediately
+    assert api.on_window_closing() is True
+
+    # Dirty layout blocks close and triggers JS modal asynchronously
+    api.set_dirty_state({"layoutDirty": True})
+    assert api.on_window_closing() is False
+    assert js_called.wait(timeout=2.0)
+    assert api.window_close(force=False)["closed"] is False
+    assert destroyed["count"] == 0
+
+    # Silent save before any dialog asks for dialog first
+    assert api.save_text_to_saved_path("[00:00.00]A1\n", "1\n00:00:00,000 --> 00:00:01,000\nA1\n")["needs_dialog"] is True
+
+    # First dialog save writes SRT matching chosen suffix
+    fake_wv = SimpleNamespace(FileDialog=SimpleNamespace(SAVE=1, FOLDER=2))
+    with patch.dict(sys.modules, {"webview": fake_wv}):
+        res = api.save_text_file("timeline.lrc", "[00:00.00]A1\n", "1\n00:00:00,000 --> 00:00:01,000\nA1\n")
+    assert res["saved"] is True
+    assert res["format"] == "srt"
+    assert "-->" in target_srt.read_text(encoding="utf-8")
+
+    # Second quick save overwrites the remembered path silently
+    res2 = api.save_text_to_saved_path("[00:00.00]B2\n", "1\n00:00:00,000 --> 00:00:02,000\nB2\n")
+    assert res2["saved"] is True
+    assert "B2" in target_srt.read_text(encoding="utf-8")
+
+    # Force close succeeds
+    assert api.window_close(force=True)["closed"] is True
+    assert destroyed["count"] == 1
     jm.shutdown()

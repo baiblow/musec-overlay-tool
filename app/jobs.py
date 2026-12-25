@@ -8,14 +8,15 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 import shutil
 from threading import Lock
 import time
 import uuid
 
-from app.assets import AssetCatalog, prepare_asset_cache
-from app.models import JobRecord, LayoutConfig, VideoSession
+from app.assets import AssetCatalog, DirectoryAssetSource, is_safe_asset_code, prepare_asset_cache
+from app.models import AssetFolderSession, JobRecord, LayoutConfig, VideoSession
 from app.renderer import probe_video, render_overlay_video
 from app.runtime import get_work_root
 from app.srt_parser import parse_srt_bytes
@@ -39,6 +40,7 @@ class JobManager:
         self._jobs: dict[str, JobRecord] = {}
         self._created_at: dict[str, float] = {}
         self._videos: dict[str, VideoSession] = {}
+        self._asset_folders: dict[str, AssetFolderSession] = {}
         self._lock = Lock()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="musec-render")
 
@@ -57,7 +59,7 @@ class JobManager:
         return video_id, video_dir / safe_filename
 
     def register_video_session(self, video_id: str, filename: str, video_path: Path) -> VideoSession:
-        """Probe and register an uploaded source video for zero-reupload pack/layout re-exports."""
+        """Probe and register an uploaded source video for zero-reupload folder/layout re-exports."""
         info = probe_video(video_path)
         session = VideoSession(
             video_id=video_id,
@@ -69,6 +71,109 @@ class JobManager:
         with self._lock:
             self._videos[video_id] = session
         return session
+
+    def register_asset_folder(self, folder_path: Path, *, max_sessions: int = 64) -> AssetFolderSession:
+        """Register a user-selected local asset folder under a random session ID (never mutating it)."""
+        resolved = folder_path.resolve()
+        if not resolved.is_dir():
+            raise ValueError("所选路径不是有效文件夹。")
+        folder_id = uuid.uuid4().hex[:12]
+        folder_name = resolved.name or str(resolved)
+        now = time.time()
+        session = AssetFolderSession(
+            folder_id=folder_id,
+            folder_name=folder_name,
+            root_path=resolved,
+            last_accessed=now,
+        )
+        with self._lock:
+            self._asset_folders[folder_id] = session
+            while len(self._asset_folders) > max_sessions:
+                oldest_id = min(self._asset_folders, key=lambda fid: self._asset_folders[fid].last_accessed)
+                if oldest_id == folder_id:
+                    break
+                self._asset_folders.pop(oldest_id, None)
+        return session
+
+    def get_asset_folder(self, folder_id: str) -> AssetFolderSession | None:
+        """Return a registered local asset folder session, dropping stale deleted folders."""
+        with self._lock:
+            session = self._asset_folders.get(folder_id)
+            if session is None:
+                return None
+            if not session.root_path.is_dir():
+                self._asset_folders.pop(folder_id, None)
+                return None
+            refreshed = replace(session, last_accessed=time.time())
+            self._asset_folders[folder_id] = refreshed
+            return refreshed
+
+    def scan_asset_folder(self, folder_id: str) -> dict | None:
+        """Recursively scan a registered asset folder and return structured metadata + content revision."""
+        session = self.get_asset_folder(folder_id)
+        if session is None:
+            return None
+        root_resolved = session.root_path.resolve()
+        source = DirectoryAssetSource(root_resolved, recursive=True)
+        catalog = AssetCatalog.from_source(source)
+
+        digest = hashlib.sha1()
+        assets_list: list[dict[str, object]] = []
+        items_sorted = sorted(
+            catalog.mapping.items(),
+            key=lambda pair: (
+                pair[1].resolve().relative_to(root_resolved).as_posix().casefold()
+                if pair[1].resolve().is_relative_to(root_resolved)
+                else pair[1].name.casefold()
+            ),
+        )
+        for norm_key, file_path in items_sorted:
+            try:
+                resolved_file = file_path.resolve()
+                if not resolved_file.is_relative_to(root_resolved):
+                    continue
+                rel_posix = resolved_file.relative_to(root_resolved).as_posix()
+                st = resolved_file.stat()
+            except OSError:
+                continue
+            digest.update(f"{norm_key}|{rel_posix}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8", errors="ignore"))
+            assets_list.append(
+                {
+                    "code": file_path.stem,
+                    "filename": file_path.name,
+                    "rel_path": rel_posix,
+                    "is_gif": file_path.suffix.lower() == ".gif",
+                }
+            )
+        revision = digest.hexdigest()[:12]
+        return {
+            "folder_id": session.folder_id,
+            "folder_name": session.folder_name,
+            "revision": revision,
+            "asset_count": len(assets_list),
+            "assets": assets_list,
+            "warnings": list(catalog.warnings),
+        }
+
+    def resolve_asset_folder_preview(self, folder_id: str, code: str) -> Path | None:
+        """Safely resolve a single asset preview file inside a registered local folder."""
+        if not is_safe_asset_code(code):
+            return None
+        session = self.get_asset_folder(folder_id)
+        if session is None:
+            return None
+        root_resolved = session.root_path.resolve()
+        catalog = AssetCatalog.from_source(DirectoryAssetSource(root_resolved, recursive=True))
+        matched = catalog.resolve(code)
+        if matched is None:
+            return None
+        try:
+            resolved_file = matched.resolve()
+            if not resolved_file.is_relative_to(root_resolved) or not resolved_file.is_file():
+                return None
+            return resolved_file
+        except OSError:
+            return None
 
     def get_video_session(self, video_id: str) -> VideoSession | None:
         """Look up a cached source video session by ID."""
@@ -112,6 +217,7 @@ class JobManager:
         layout: LayoutConfig,
         cleanup_video_after: bool = True,
         cleanup_assets_after: bool = True,
+        assets_recursive: bool = False,
         video_id: str | None = None,
     ) -> JobRecord:
         """Register and asynchronously execute a render task."""
@@ -153,6 +259,7 @@ class JobManager:
             layout,
             cleanup_video_after,
             cleanup_assets_after,
+            assets_recursive,
         )
         return self._snapshot_record(record)
 
@@ -166,6 +273,7 @@ class JobManager:
         layout: LayoutConfig,
         cleanup_video_after: bool,
         cleanup_assets_after: bool,
+        assets_recursive: bool,
     ) -> None:
         try:
             self._update(job_id, status="running", progress=5, message="正在探测源视频时长与画面信息…")
@@ -175,7 +283,7 @@ class JobManager:
             srt_result = parse_srt_bytes(srt_bytes, default_end_ms=video_info.duration_ms)
 
             self._update(job_id, progress=15, message="正在缩放贴图并准备透明画布缓存…")
-            catalog = AssetCatalog.from_directory(assets_dir)
+            catalog = AssetCatalog.from_directory(assets_dir, recursive=assets_recursive)
             referenced_codes = [event.code for event in srt_result.events]
             asset_cache = prepare_asset_cache(
                 catalog,
@@ -219,15 +327,19 @@ class JobManager:
                 error=str(exc),
             )
         finally:
-            # Only reclaim temporary per-job uploads; NEVER delete reusable sessions or user packs/!
+            # Only reclaim temporary per-job uploads inside work_root; NEVER delete reusable sessions or user folders!
             if cleanup_video_after:
                 try:
-                    if video_path.is_file():
+                    if video_path.is_file() and video_path.resolve().is_relative_to(self.work_root.resolve()):
                         video_path.unlink(missing_ok=True)
                 except OSError:
                     pass
             if cleanup_assets_after and assets_dir.is_dir():
-                shutil.rmtree(assets_dir, ignore_errors=True)
+                try:
+                    if assets_dir.resolve().is_relative_to(self.work_root.resolve()):
+                        shutil.rmtree(assets_dir, ignore_errors=True)
+                except OSError:
+                    pass
 
     @staticmethod
     def _snapshot_record(record: JobRecord) -> JobRecord:

@@ -1,8 +1,8 @@
 """Asset catalog, safe stem matching, top-left RGBA canvas caching, and GIF decoding.
 
 Implements Constitution C2, C3, C5, C6 and Spec 001:
-- AssetSource abstraction allows switching between Demo upload dirs and Phase-2 local packs.
-- Safe stem matching (ignoring file extension, forbidding path traversal, GIF > PNG > WebP > JPG).
+- AssetSource abstraction allows switching between uploaded dirs and local folder sessions.
+- Safe stem matching (ignoring file extension, forbidding path traversal, shallow depth then GIF > PNG > WebP > JPG).
 - Aspect-ratio-preserving LANCZOS scaling in full RGBA mode.
 - Unified bounding box (canvas_w, canvas_h) with every asset pasted at top-left (0, 0).
 - GIF multi-frame extraction with proper disposal/canvas preservation and 100ms duration fallback.
@@ -31,6 +31,8 @@ _EXTENSION_PRIORITY: dict[str, int] = {
     ".jpeg": 4,
 }
 
+_SKIP_DIR_NAMES = frozenset({"__pycache__", "node_modules", "__macosx"})
+
 DEFAULT_GIF_FRAME_DURATION_MS = 100
 
 
@@ -39,7 +41,7 @@ class MemoryLimitError(ValueError):
 
 
 class AssetSource(Protocol):
-    """Abstract provider of named overlay assets (upload dir today, pack folder in Phase 2)."""
+    """Abstract provider of named overlay assets (upload dir or user-selected local folder)."""
 
     def list_files(self) -> list[Path]:
         """Return candidate asset file paths available in this source."""
@@ -47,19 +49,97 @@ class AssetSource(Protocol):
 
 
 class DirectoryAssetSource:
-    """Reads flat asset files from a local directory."""
+    """Reads asset files from a local directory with optional guarded recursion."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        recursive: bool = False,
+        max_files: int = 1000,
+        max_depth: int = 5,
+    ) -> None:
         self.directory = directory
+        self.recursive = recursive
+        self.max_files = max(1, max_files)
+        self.max_depth = max(0, max_depth)
+        self.scan_warnings: list[str] = []
+
+    def _rel_posix(self, file_path: Path, root_resolved: Path) -> str:
+        try:
+            return file_path.resolve().relative_to(root_resolved).as_posix()
+        except ValueError:
+            return file_path.name
 
     def list_files(self) -> list[Path]:
+        self.scan_warnings = []
         if not self.directory.is_dir():
             return []
-        return sorted(
-            p
-            for p in self.directory.iterdir()
-            if p.is_file() and p.suffix.lower() in SUPPORTED_ASSET_EXTENSIONS
-        )
+
+        root_resolved = self.directory.resolve()
+        if not self.recursive:
+            flat: list[Path] = []
+            for p in self.directory.iterdir():
+                if p.name.startswith(".") or p.is_symlink():
+                    continue
+                if not p.is_file() or p.suffix.lower() not in SUPPORTED_ASSET_EXTENSIONS:
+                    continue
+                try:
+                    if not p.resolve().is_relative_to(root_resolved):
+                        continue
+                except OSError:
+                    continue
+                flat.append(p)
+            flat.sort(key=lambda item: item.name.casefold())
+            if len(flat) > self.max_files:
+                self.scan_warnings.append(
+                    f"文件夹内图片超过上限 {self.max_files} 张，已仅加载前 {self.max_files} 张。"
+                )
+                return flat[: self.max_files]
+            return flat
+
+        candidates: list[tuple[int, str, Path]] = []
+        depth_skipped = False
+        queue: list[tuple[Path, int]] = [(self.directory, 0)]
+        while queue:
+            cur_dir, depth = queue.pop(0)
+            try:
+                entries = sorted(cur_dir.iterdir(), key=lambda p: p.name.casefold())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_symlink():
+                    continue
+                try:
+                    resolved = entry.resolve()
+                    if not resolved.is_relative_to(root_resolved):
+                        continue
+                except OSError:
+                    continue
+                if entry.is_dir():
+                    if entry.name.casefold() in _SKIP_DIR_NAMES:
+                        continue
+                    if depth >= self.max_depth:
+                        depth_skipped = True
+                        continue
+                    queue.append((entry, depth + 1))
+                elif entry.is_file() and entry.suffix.lower() in SUPPORTED_ASSET_EXTENSIONS:
+                    rel_posix = resolved.relative_to(root_resolved).as_posix()
+                    candidates.append((depth, rel_posix.casefold(), entry))
+
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        if depth_skipped:
+            self.scan_warnings.append(
+                f"检测到超过最大子目录深度（{self.max_depth} 层）的文件夹，已跳过更深层内容。"
+            )
+        if len(candidates) > self.max_files:
+            self.scan_warnings.append(
+                f"文件夹内图片超过上限 {self.max_files} 张，已仅加载前 {self.max_files} 张（浅层目录优先）。"
+            )
+            candidates = candidates[: self.max_files]
+        return [item[2] for item in candidates]
 
 
 def normalize_asset_code(code: str) -> str:
@@ -92,11 +172,28 @@ class AssetCatalog:
 
     @classmethod
     def from_source(cls, source: AssetSource) -> AssetCatalog:
-        """Build a safe stem-indexed catalog with deterministic extension priority."""
+        """Build a safe stem-indexed catalog with deterministic (depth, format, path) priority."""
         mapping: dict[str, Path] = {}
-        warnings: list[str] = []
+        ranks: dict[str, tuple[int, int, str]] = {}
+        labels: dict[str, str] = {}
+        files = source.list_files()
+        warnings: list[str] = list(getattr(source, "scan_warnings", []))
 
-        for file_path in source.list_files():
+        root_dir = getattr(source, "directory", None)
+        root_resolved = root_dir.resolve() if isinstance(root_dir, Path) else None
+
+        def _describe(path: Path) -> tuple[int, str, str]:
+            if root_resolved is not None:
+                try:
+                    rel = path.resolve().relative_to(root_resolved)
+                    depth = max(0, len(rel.parts) - 1)
+                    rel_str = rel.as_posix()
+                    return depth, rel_str.casefold(), rel_str
+                except ValueError:
+                    pass
+            return 0, path.name.casefold(), path.name
+
+        for file_path in files:
             ext = file_path.suffix.lower()
             if ext not in SUPPORTED_ASSET_EXTENSIONS:
                 continue
@@ -104,31 +201,37 @@ class AssetCatalog:
             if not key:
                 continue
 
+            depth, rel_fold, rel_label = _describe(file_path)
+            candidate_rank = (depth, _EXTENSION_PRIORITY.get(ext, 99), rel_fold)
             existing = mapping.get(key)
             if existing is None:
                 mapping[key] = file_path
+                ranks[key] = candidate_rank
+                labels[key] = rel_label
                 continue
 
-            new_prio = _EXTENSION_PRIORITY.get(ext, 99)
-            old_prio = _EXTENSION_PRIORITY.get(existing.suffix.lower(), 99)
-            if new_prio < old_prio:
+            old_rank = ranks[key]
+            old_label = labels[key]
+            if candidate_rank < old_rank:
                 warnings.append(
-                    f"素材编码「{file_path.stem}」存在多个同名文件（{existing.name} 与 {file_path.name}），"
-                    f"已优先采用 {file_path.name}。"
+                    f"素材编码「{file_path.stem}」存在多个同名文件（{old_label} 与 {rel_label}），"
+                    f"已优先采用 {rel_label}。"
                 )
                 mapping[key] = file_path
+                ranks[key] = candidate_rank
+                labels[key] = rel_label
             else:
                 warnings.append(
-                    f"素材编码「{existing.stem}」存在多个同名文件（{existing.name} 与 {file_path.name}），"
-                    f"已优先采用 {existing.name}。"
+                    f"素材编码「{existing.stem}」存在多个同名文件（{old_label} 与 {rel_label}），"
+                    f"已优先采用 {old_label}。"
                 )
 
         return cls(mapping=mapping, warnings=warnings)
 
     @classmethod
-    def from_directory(cls, directory: Path) -> AssetCatalog:
+    def from_directory(cls, directory: Path, *, recursive: bool = False) -> AssetCatalog:
         """Convenience constructor for a directory of assets."""
-        return cls.from_source(DirectoryAssetSource(directory))
+        return cls.from_source(DirectoryAssetSource(directory, recursive=recursive))
 
 
 def compute_scaled_size(orig_w: int, orig_h: int, layout: LayoutConfig) -> tuple[int, int]:

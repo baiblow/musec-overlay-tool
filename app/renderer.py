@@ -21,6 +21,7 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 from app.assets import normalize_asset_code
@@ -36,6 +37,24 @@ _DEFAULT_FALLBACK_FPS = Fraction(30, 1)
 
 _ACTIVE_PROCS_LOCK = threading.Lock()
 _ACTIVE_PROCS: set[subprocess.Popen] = set()
+
+
+def _hidden_subprocess_kwargs() -> dict[str, object]:
+    """Suppress console window flashes when spawning ffmpeg/ffprobe under Windows GUI builds."""
+    if sys.platform != "win32":
+        return {}
+    kwargs: dict[str, object] = {}
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    kwargs["creationflags"] = create_no_window
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    startf_use_showwindow = getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+    sw_hide = getattr(subprocess, "SW_HIDE", 0)
+    if startupinfo_cls is not None and startf_use_showwindow:
+        si = startupinfo_cls()
+        si.dwFlags |= startf_use_showwindow
+        si.wShowWindow = sw_hide
+        kwargs["startupinfo"] = si
+    return kwargs
 
 
 def terminate_active_ffmpeg_processes() -> None:
@@ -112,7 +131,14 @@ def probe_video(video_path: Path) -> VideoInfo:
         "-show_streams",
         str(video_path),
     ]
-    completed = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    completed = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_hidden_subprocess_kwargs(),
+    )
     if completed.returncode != 0:
         raise RuntimeError(f"ffprobe 探测视频失败：{completed.stderr.strip()}")
 
@@ -394,6 +420,7 @@ def render_overlay_video(
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        **_hidden_subprocess_kwargs(),
     )
     with _ACTIVE_PROCS_LOCK:
         _ACTIVE_PROCS.add(proc)

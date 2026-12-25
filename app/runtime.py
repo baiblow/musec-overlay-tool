@@ -3,7 +3,6 @@
 Satisfies Constitution C6:
 - Never hardcode 'ffmpeg' / 'ffprobe' or relative 'web' paths.
 - Never write temporary runtime files into the application installation directory.
-- Resolve user-manageable local packs/ folder cleanly next to the executable or project root.
 """
 
 from __future__ import annotations
@@ -11,7 +10,6 @@ from __future__ import annotations
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -76,48 +74,9 @@ def get_work_root() -> Path:
     return base
 
 
-def get_packs_dir() -> Path:
-    """Return the local directory holding named sticker pack folders (packs/<pack_name>/).
-
-    Defaults to `<exe_dir>/packs` when packaged or `<project_root>/packs` in dev mode,
-    falling back to `<work_root>/packs` if the installation directory is read-only.
-    """
-    override = os.environ.get("MUSEC_PACKS_DIR")
-    if override:
-        packs_dir = Path(override).expanduser()
-        packs_dir.mkdir(parents=True, exist_ok=True)
-        return packs_dir
-
-    preferred = get_project_root() / "packs"
-    try:
-        preferred.mkdir(parents=True, exist_ok=True)
-        return preferred
-    except OSError:
-        fallback = get_work_root() / "packs"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
-
-
 def get_log_file() -> Path:
     """Return a writable log path used in windowed (--noconsole) desktop launches."""
     return get_work_root() / "app.log"
-
-
-def open_folder_in_explorer(path: Path) -> bool:
-    """Best-effort open a local folder in the OS file manager."""
-    if not path.is_dir():
-        return False
-    try:
-        if os.name == "nt":
-            os.startfile(str(path))  # type: ignore[attr-defined]
-            return True
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
-            return True
-        subprocess.Popen(["xdg-open", str(path)])
-        return True
-    except OSError:
-        return False
 
 
 def _resolve_binary(base_name: str, env_var: str) -> BinaryResolution:

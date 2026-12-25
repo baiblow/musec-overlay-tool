@@ -1,4 +1,4 @@
-"""Skeleton verification tests aligned with Constitution C2, C6 & Spec 001 AC-1/AC-6."""
+"""Skeleton verification tests aligned with Constitution C2, C6 & Spec 006."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ CORE_MODULES = (
     "app/models.py",
     "app/srt_parser.py",
     "app/assets.py",
-    "app/packs.py",
     "app/renderer.py",
     "app/jobs.py",
     "app/runtime.py",
@@ -40,6 +39,17 @@ def test_core_modules_do_not_import_fastapi_or_starlette() -> None:
 
         overlap = imported & forbidden
         assert not overlap, f"{rel_path} must not import web frameworks: {overlap}"
+
+
+def test_packs_completely_removed() -> None:
+    """Spec 006 AC-3: app/packs.py, packs/, and /api/packs* must be completely gone."""
+    root = get_project_root()
+    assert not (root / "app" / "packs.py").exists()
+    assert not (root / "packs").exists()
+
+    client = TestClient(create_app())
+    assert client.get("/api/packs").status_code == 404
+    assert "packs_dir" not in client.get("/api/health").json()
 
 
 def test_layout_config_defaults_and_validation() -> None:

@@ -124,13 +124,23 @@ class RenderResult:
 
 @dataclass(frozen=True)
 class VideoSession:
-    """Cached uploaded source video reused across pack switches and layout tweaks."""
+    """Cached uploaded source video reused across asset folder switches and layout tweaks."""
 
     video_id: str
     filename: str
     path: Path
     info: VideoInfo
     created_at: float
+
+
+@dataclass(frozen=True)
+class AssetFolderSession:
+    """Controlled user-selected local asset folder session (desktop picker only)."""
+
+    folder_id: str
+    folder_name: str
+    root_path: Path
+    last_accessed: float
 
 
 @dataclass
