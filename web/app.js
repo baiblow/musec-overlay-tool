@@ -505,6 +505,7 @@
       targetHeight.value = String(Math.round(Number(snap.h)));
     }
     syncScaleInputs();
+    syncStudioSelect(scaleMode);
   }
 
   function persistLayoutPreference() {
@@ -4347,6 +4348,7 @@
       closeSpeedMenu();
       closeTlMoreMenu();
       closeAudioEditPop();
+      closeStudioSelect();
       return;
     }
 
@@ -5607,8 +5609,257 @@
     document.documentElement.addEventListener("mouseleave", () => hideTip(true));
   }
 
+  // === Unified Studio Custom Select Engine (replaces jarring native OS <select> popup) ===
+  const studioSelectRegistry = new Map();
+  let activeStudioSelect = null;
+  let studioSelectPopEl = null;
+
+  function ensureStudioSelectPop() {
+    if (studioSelectPopEl) return studioSelectPopEl;
+    const pop = document.createElement("div");
+    pop.id = "studioSelectPop";
+    pop.className = "studio-select-pop hidden";
+    pop.setAttribute("role", "listbox");
+    document.body.appendChild(pop);
+    studioSelectPopEl = pop;
+    return pop;
+  }
+
+  function closeStudioSelect({ restoreFocus = false } = {}) {
+    if (!activeStudioSelect) return;
+    const prev = activeStudioSelect;
+    activeStudioSelect = null;
+    prev.trigger.classList.remove("is-open");
+    prev.trigger.setAttribute("aria-expanded", "false");
+    if (studioSelectPopEl) {
+      studioSelectPopEl.classList.add("hidden");
+      studioSelectPopEl.textContent = "";
+    }
+    if (restoreFocus && document.body.contains(prev.trigger)) {
+      prev.trigger.focus();
+    }
+  }
+
+  function syncStudioSelect(nativeSelect) {
+    const entry = nativeSelect ? studioSelectRegistry.get(nativeSelect) : null;
+    if (!entry) return;
+    const selectedOpt = nativeSelect.options[nativeSelect.selectedIndex] || nativeSelect.options[0];
+    entry.label.textContent = selectedOpt ? selectedOpt.textContent : "";
+    entry.trigger.disabled = Boolean(nativeSelect.disabled);
+  }
+
+  function openStudioSelect(entry) {
+    if (!entry || entry.select.disabled) return;
+    if (activeStudioSelect === entry) {
+      closeStudioSelect();
+      return;
+    }
+    closeAllMenus();
+    closeSpeedMenu();
+    closeTlMoreMenu();
+    closeAudioEditPop();
+    closeStudioSelect();
+
+    const pop = ensureStudioSelectPop();
+    pop.textContent = "";
+    activeStudioSelect = entry;
+    entry.trigger.classList.add("is-open");
+    entry.trigger.setAttribute("aria-expanded", "true");
+
+    const options = Array.from(entry.select.options);
+    let focusedIdx = Math.max(0, entry.select.selectedIndex);
+    const optButtons = [];
+
+    const setFocused = (idx) => {
+      if (optButtons.length === 0) return;
+      focusedIdx = ((idx % optButtons.length) + optButtons.length) % optButtons.length;
+      optButtons.forEach((b, i) => b.classList.toggle("is-focused", i === focusedIdx));
+      if (optButtons[focusedIdx]) {
+        optButtons[focusedIdx].scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    const chooseIndex = (idx) => {
+      const opt = options[idx];
+      if (!opt) return;
+      const changed = entry.select.value !== opt.value;
+      entry.select.value = opt.value;
+      syncStudioSelect(entry.select);
+      closeStudioSelect({ restoreFocus: false });
+      entry.trigger.blur();
+      if (changed) {
+        entry.select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    };
+
+    options.forEach((opt, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "studio-select-opt";
+      btn.setAttribute("role", "option");
+      const isSelected = idx === entry.select.selectedIndex;
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      if (isSelected) btn.classList.add("is-selected");
+      if (idx === focusedIdx) btn.classList.add("is-focused");
+
+      const check = document.createElement("span");
+      check.className = "studio-select-check";
+      check.textContent = isSelected ? "✓" : "";
+      check.setAttribute("aria-hidden", "true");
+
+      const text = document.createElement("span");
+      text.className = "studio-select-opt-text";
+      text.textContent = opt.textContent || "";
+
+      btn.append(check, text);
+      btn.addEventListener("pointerenter", () => setFocused(idx));
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        chooseIndex(idx);
+      });
+      optButtons.push(btn);
+      pop.appendChild(btn);
+    });
+
+    entry._onKeyNav = (e) => {
+      if (e.code === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocused(focusedIdx + 1);
+      } else if (e.code === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        setFocused(focusedIdx - 1);
+      } else if (e.code === "Enter" || e.code === "Space") {
+        e.preventDefault();
+        e.stopPropagation();
+        chooseIndex(focusedIdx);
+      } else if (e.code === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeStudioSelect({ restoreFocus: true });
+      } else if (e.code === "Tab") {
+        closeStudioSelect();
+      }
+    };
+
+    pop.classList.remove("hidden");
+    const rect = entry.trigger.getBoundingClientRect();
+    const minW = Math.max(Math.round(rect.width), 140);
+    pop.style.minWidth = `${minW}px`;
+    pop.style.maxWidth = `${Math.min(300, window.innerWidth - 16)}px`;
+    pop.style.left = "0px";
+    pop.style.top = "0px";
+
+    const popRect = pop.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const gap = 4;
+    const margin = 8;
+
+    let left = Math.round(rect.left);
+    if (left + popRect.width > vw - margin) {
+      left = Math.max(margin, Math.round(rect.right - popRect.width));
+    }
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = spaceBelow < popRect.height + gap && spaceAbove > spaceBelow;
+    const top = openUp
+      ? Math.max(margin, Math.round(rect.top - popRect.height - gap))
+      : Math.min(vh - popRect.height - margin, Math.round(rect.bottom + gap));
+
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function setupStudioSelects() {
+    const selects = Array.from(document.querySelectorAll("select"));
+    for (const nativeSelect of selects) {
+      if (studioSelectRegistry.has(nativeSelect)) continue;
+      const wrapper = document.createElement("div");
+      wrapper.className = "studio-select";
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "studio-select-trigger";
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+
+      const label = document.createElement("span");
+      label.className = "studio-select-label";
+
+      const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chevron.setAttribute("viewBox", "0 0 12 12");
+      chevron.setAttribute("width", "12");
+      chevron.setAttribute("height", "12");
+      chevron.setAttribute("fill", "none");
+      chevron.setAttribute("stroke", "currentColor");
+      chevron.setAttribute("stroke-width", "1.6");
+      chevron.setAttribute("stroke-linecap", "round");
+      chevron.setAttribute("stroke-linejoin", "round");
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.classList.add("studio-select-chevron");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M2.75 4.5L6 7.75 9.25 4.5");
+      chevron.appendChild(path);
+
+      trigger.append(label, chevron);
+
+      nativeSelect.parentNode.insertBefore(wrapper, nativeSelect);
+      nativeSelect.classList.add("studio-select-native");
+      nativeSelect.tabIndex = -1;
+      wrapper.append(nativeSelect, trigger);
+
+      const entry = { select: nativeSelect, wrapper, trigger, label, _onKeyNav: null };
+      studioSelectRegistry.set(nativeSelect, entry);
+      syncStudioSelect(nativeSelect);
+
+      trigger.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        trigger.focus();
+        openStudioSelect(entry);
+      });
+      trigger.addEventListener("keydown", (e) => {
+        if (activeStudioSelect === entry && entry._onKeyNav) {
+          entry._onKeyNav(e);
+          return;
+        }
+        if (e.code === "ArrowDown" || e.code === "ArrowUp" || e.code === "Enter" || e.code === "Space") {
+          e.preventDefault();
+          e.stopPropagation();
+          openStudioSelect(entry);
+        }
+      });
+      nativeSelect.addEventListener("focus", () => trigger.focus());
+      nativeSelect.addEventListener("change", () => syncStudioSelect(nativeSelect));
+    }
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!activeStudioSelect) return;
+      const t = e.target;
+      if (t instanceof Node) {
+        if (activeStudioSelect.wrapper.contains(t)) return;
+        if (studioSelectPopEl && studioSelectPopEl.contains(t)) return;
+      }
+      closeStudioSelect();
+    });
+    window.addEventListener("resize", () => closeStudioSelect());
+    window.addEventListener("blur", () => closeStudioSelect());
+    document.addEventListener(
+      "scroll",
+      (e) => {
+        if (!activeStudioSelect) return;
+        if (studioSelectPopEl && e.target === studioSelectPopEl) return;
+        closeStudioSelect();
+      },
+      true
+    );
+  }
+
   // === Boot ===
   setupStudioTooltips();
+  setupStudioSelects();
   restoreLayoutPreference();
   setDirtyFlag("layout", false);
   setLeftTab(savedLeftTab, false);

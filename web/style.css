@@ -2987,6 +2987,149 @@ h2 {
   transform: rotate(225deg);
 }
 
+/* ===== Unified Studio Custom Select (replaces native OS dropdown) ===== */
+.studio-select {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.studio-select-native {
+  position: absolute;
+  inset: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.studio-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-2);
+  color: var(--text-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.studio-select-trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--bg-3);
+}
+
+.studio-select-trigger:focus-visible,
+.studio-select-trigger.is-open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.studio-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.studio-select-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-select-chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.15s ease, color 0.14s ease;
+}
+
+.studio-select-trigger.is-open .studio-select-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.studio-select-pop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9000;
+  padding: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--popover-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: menuPopIn 0.11s ease-out;
+}
+
+.studio-select-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px 4px 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.studio-select-opt:hover,
+.studio-select-opt.is-focused {
+  background: rgba(61, 139, 255, 0.2);
+  color: #eef4ff;
+}
+
+:root[data-theme="light"] .studio-select-opt:hover,
+:root[data-theme="light"] .studio-select-opt.is-focused {
+  background: rgba(47, 111, 228, 0.12);
+  color: var(--accent);
+}
+
+.studio-select-opt.is-selected {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.studio-select-check {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.studio-select-opt-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .hidden {
   display: none !important;
 }
