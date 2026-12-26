@@ -465,7 +465,7 @@ def test_g2_09_and_g2_10_utf16_layout_meta_zero_duration_shutdown_origin_and_fro
     assert "setInterval(() => pollJob" not in js
     assert "VIDEO_EXTS" in js
     assert "data.layout_meta" in js
-    for legacy_label in ("文件(F)", "打开源视频(O)", "退出本地服务(Q)", "编辑(E)", "视图(V)", "帮助(H)"):
+    for legacy_label in ("打开源视频(O)", "退出本地服务(Q)"):
         assert legacy_label not in js, f"Legacy menu text left in app.js: {legacy_label}"
         assert legacy_label not in portable_py, f"Legacy menu text left in build_portable.py: {legacy_label}"
     jm.shutdown()

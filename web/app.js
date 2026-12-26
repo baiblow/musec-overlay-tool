@@ -12,10 +12,25 @@
   const shutdownMenuSep = document.getElementById("shutdownMenuSep");
   const menuViewOutputItem = document.getElementById("menuViewOutputItem");
   const menuUndoItem = document.getElementById("menuUndoItem");
+  const menuSplitClipItem = document.getElementById("menuSplitClipItem");
+  const menuTrimInItem = document.getElementById("menuTrimInItem");
+  const menuTrimOutItem = document.getElementById("menuTrimOutItem");
+  const menuDeleteClipItem = document.getElementById("menuDeleteClipItem");
+  const menuResetEditItem = document.getElementById("menuResetEditItem");
+  const menuAudioPopItem = document.getElementById("menuAudioPopItem");
+  const menuToggleMuteItem = document.getElementById("menuToggleMuteItem");
+  const checkAudioMuted = document.getElementById("checkAudioMuted");
+  const menuResetVolumeItem = document.getElementById("menuResetVolumeItem");
   const checkThemeDark = document.getElementById("checkThemeDark");
   const checkThemeLight = document.getElementById("checkThemeLight");
   const checkViewTrack = document.getElementById("checkViewTrack");
   const checkViewList = document.getElementById("checkViewList");
+
+  const studioTooltip = document.getElementById("studioTooltip");
+  const studioTipTitle = document.getElementById("studioTipTitle");
+  const studioTipKey = document.getElementById("studioTipKey");
+  const studioTipDesc = document.getElementById("studioTipDesc");
+  const studioTipArrow = document.getElementById("studioTipArrow");
 
   const helpDialog = document.getElementById("helpDialog");
   const helpDialogTitle = document.getElementById("helpDialogTitle");
@@ -637,7 +652,7 @@
       const restoreIcon = winMaxBtn.querySelector(".icon-win-restore");
       if (maxIcon) maxIcon.classList.toggle("hidden", state.windowMaximized);
       if (restoreIcon) restoreIcon.classList.toggle("hidden", !state.windowMaximized);
-      winMaxBtn.title = state.windowMaximized ? "向下还原" : "最大化";
+      winMaxBtn.dataset.tipTitle = state.windowMaximized ? "向下还原" : "最大化";
       winMaxBtn.setAttribute("aria-label", state.windowMaximized ? "向下还原" : "最大化");
     }
   }
@@ -922,6 +937,22 @@
     if (menuViewOutputItem) {
       menuViewOutputItem.disabled = !state.lastCompletedJobId;
     }
+    const hasVideo = Boolean(sourceVideo.src && getSourceVideoDurationMs() > 0 && state.videoClips.length > 0);
+    const hasEdits = hasVideo && hasEffectiveVideoEdits();
+    if (menuSplitClipItem) menuSplitClipItem.disabled = !hasVideo;
+    if (menuTrimInItem) menuTrimInItem.disabled = !hasVideo;
+    if (menuTrimOutItem) menuTrimOutItem.disabled = !hasVideo;
+    if (menuDeleteClipItem) menuDeleteClipItem.disabled = !hasVideo || state.videoClips.length <= 1 || !state.selectedVideoClipId;
+    if (menuResetEditItem) menuResetEditItem.disabled = !hasEdits;
+    if (menuAudioPopItem) menuAudioPopItem.disabled = !hasVideo;
+    if (menuToggleMuteItem) {
+      menuToggleMuteItem.disabled = !hasVideo;
+      menuToggleMuteItem.setAttribute("aria-checked", state.editAudio.muted ? "true" : "false");
+    }
+    if (checkAudioMuted) checkAudioMuted.textContent = state.editAudio.muted ? "✓" : "";
+    if (menuResetVolumeItem) {
+      menuResetVolumeItem.disabled = !hasVideo || (!state.editAudio.muted && Math.abs(state.editAudio.volume - 1.0) <= 1e-4);
+    }
     syncUndoMenuState();
   }
 
@@ -1008,45 +1039,65 @@
       meta.append(title, sub);
       hero.append(img, meta);
       helpDialogBody.appendChild(hero);
-      addPara("按时间轴（.srt / .lrc / .txt）将静态图与循环 GIF 透明叠加到 MP4 视频，支持整文件夹图片自动识别、监视器拖拽缩放与手动打轴兜底。", true);
+      addPara("完全离线的桌面视频贴图合成工作台：集成了单管道静图/循环 GIF 透明合成、轻量非破坏性视频剪辑与音轨波形可视化、成片音量与淡化处理，以及乐器中立的单音乐器离线自动听音导轴。", true);
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
-        ["渲染架构", "单条 RGBA 管道 + 单次 FFmpeg overlay"],
+        ["渲染架构", "非破坏性切片底片 + 单条 RGBA 管道 + 单次 FFmpeg overlay"],
+        ["音频引擎", "音轨波形可视化 + 0%–200% 增益/淡化 + 离线 FFT-YIN 单音听音"],
         ["输出编码", "libx264 + yuv420p + faststart（MP4）"],
         ["对齐基准", "贴图统一左上角 (0, 0) 对齐"],
         ["运行模式", hasPywebviewApi() ? "无边框桌面窗口模式 (pywebview)" : "本地浏览器模式"],
       ]);
     } else if (topic === "tutorial") {
-      helpDialogTitle.textContent = "实操教程";
-      addPara("只需 5 步即可完成一条视频贴图合成：", true);
+      helpDialogTitle.textContent = "5 步实操教程";
+      addPara("只需 5 步即可完成视频剪辑、自动/手动对轴与贴图合成：", true);
       appendStepsList(helpDialogBody, [
-        ["1. 打开源视频：", "点击顶部「文件 → 打开源视频…」，或直接把视频拖进中间画面（后台会自动缓存，换文件夹不用重传）。"],
-        ["2. 导入图片素材：", "在左栏「图片素材」点文件夹图标直接选整套图片文件夹（含子目录自动识别）；增删改图片后点刷新图标；补单张缺图点 ＋ 或直接拖入。"],
-        ["3. 摆好贴图位置：", "直接拖动画面上的贴图框调整位置，拉右下角白芯手柄等比缩放（拖动时才显示坐标）。"],
-        ["4. 导入或微调时间轴：", "左栏「时间轴来源」默认「导入文件」载入 .srt / .lrc / .txt；若没有自动标注文件，切到「手动打轴」按空格记录时间点。底部轨道支持缩放与双击/F2 编辑。"],
-        ["5. 合成导出：", "点击右栏「开始合成视频」或按 Ctrl+E，完成后自动弹出预览窗，点击「保存 / 下载成品 MP4」。换整套风格只需改选另一个文件夹再点导出！"],
+        ["1. 打开源视频：", "点击顶部「文件 → 打开源视频…」，或直接把视频拖进中间画面（不修改原视频；打开过的视频会记在左栏底部「历史视频」一键秒开）。"],
+        ["2. 导入图片素材：", "在左栏「图片素材」点文件夹图标导入整套图片文件夹（支持子目录自动识别）；改图后点刷新图标同步，点 ＋ 追加或覆盖单张图。"],
+        ["3. 波形剪辑与调音（可选）：", "看着底部视频轨的声音波形，按 S 分割、点选废段按 Delete 波纹删除（贴图自动同步前移）、按 I/O 去头尾；点「音频 ▾」可调 0%–200% 音量、静音或片头片尾淡入淡出。"],
+        ["4. 准备时间轴：", "左栏「时间轴来源」支持三种方式：直接「导入文件」（.srt/.lrc/.txt）、对单音乐器独奏一键「自动听音」，或切到「手动打轴」按空格踩点。"],
+        ["5. 摆位置并合成导出：", "在画面上拖动贴图框定位置、拉右下角小白块调大小，点击右栏「开始合成视频」或按 Ctrl+E。换另一套素材文件夹无需重传视频，秒速重新出片！"],
+      ]);
+    } else if (topic === "editing-audio") {
+      helpDialogTitle.textContent = "视频剪辑与音频处理";
+      addPara("所有剪辑操作均为非破坏性，绝不改写原视频文件，也不产生庞大的中间缓存视频：", true);
+      appendStepsList(helpDialogBody, [
+        ["声音波形定位：", "载入带音轨视频后，视频轨会自动绘制波形底纹，方便肉眼快速找到停顿、杂音与错音切点。"],
+        ["分割与波纹删段：", "按 S（或点击分割图标）在播放头处切开视频；选中多余片段按 Delete 波纹删除，后续画面与贴图自动无缝吸合，接缝自动做微淡化防爆音。"],
+        ["入出点与把手微调：", "按 I / O 快速裁去播放头之前或之后的画面，也可直接拖拽视频片段左右边缘手柄精修边界。"],
+        ["音量、静音与淡入淡出：", "打开「音频 ▾」可调 0%–200% 音量（浏览器预览上限 100%，超出增益在导出 MP4 时真实生效）、一键静音导出及 0–3 秒首尾音画淡入淡出。"],
+        ["纯剪辑直出与统一撤销：", "哪怕不加任何贴图也可直接导出剪辑成品 MP4；按 Ctrl+Z 可将视频剪辑、音频修改与贴图波纹联动整步原子撤回。"],
+      ]);
+    } else if (topic === "auto-pitch") {
+      helpDialogTitle.textContent = "离线自动听音指南";
+      addPara("内置轻量、完全离线、乐器中立的单音乐器音高识别引擎（零云端上传、零重型模型）：", true);
+      appendStepsList(helpDialogBody, [
+        ["适用与边界：", "适合笛子、箫、竖笛、口风琴、萨克斯、二胡、小提琴等单音乐器独奏；不适合吉他/钢琴多音和弦或带人声伴奏的流行歌。"],
+        ["与视频剪辑严丝合缝：", "若你先删掉了吹错的中间片段再点自动听音，引擎会自动只听保留片段（且不受导出静音或淡入淡出影响），识别出的时间戳直接对齐剪后成片。"],
+        ["音域与半音匹配：", "默认「按素材库自动推断」音域并自动对齐素材文件名里的升降号（如 C#5 / Db5）与大小写；可按需切换快速吐音或强过滤杂音灵敏度。"],
+        ["高级微调：", "展开高级参数可调整最短音长、静音清屏阈值、基准音高（A4 = 440 Hz / 442 Hz）及「同音吐音重触发」。"],
       ]);
     } else if (topic === "shortcuts") {
       helpDialogTitle.textContent = "功能与快捷键";
       appendKvTable(helpDialogBody, [
         ["Ctrl + S", "保存时间轴与贴图排版（二次静默覆写原文件）"],
         ["Ctrl + Shift + S", "时间轴另存为（.lrc / .srt）"],
-        ["Ctrl + E", "开始合成视频 / 导出 MP4"],
+        ["Ctrl + E", "合成并导出 MP4"],
         ["Ctrl + Z", "撤销最近一步时间轴 / 视频剪辑 / 音频修改（最多 20 步）"],
-        ["S / I / O / Delete（非打轴模式）", "分割视频 / 裁掉之前(入点) / 裁掉之后(出点) / 波纹删段"],
-        ["Space（默认导入/听音模式）", "播放 / 暂停源视频"],
+        ["S / I / O / Delete（非打轴模式）", "分割视频 / 设为片头入点 / 设为片尾出点 / 波纹删段"],
+        ["Space（导入文件 / 自动听音）", "播放 / 暂停源视频"],
         ["Space / C / Backspace（手动打轴）", "打下一拍 / 清屏留白 / 撤回上一拍"],
         ["Tab / Enter / F2（轨道片段）", "聚焦 / 跳转起点 / 切列表编辑编码"],
         ["Ctrl + 滚轮", "在鼠标位置缩放时间轴轨道"],
-        ["Alt + F / E / V / H", "打开顶部对应菜单栏"],
+        ["Alt + F / E / C / A / V / H", "打开顶部对应主菜单"],
         ["Esc", "关闭当前弹窗或菜单"],
       ]);
-      addNote("在文本框、输入框或下拉框里打字时，Ctrl+Z 与空格等编辑键会自动让位，不会误触；Ctrl+S / Ctrl+Shift+S / Ctrl+E 随时生效。");
+      addNote("在文本框、输入框或下拉框里打字时，Ctrl+Z、空格与剪辑键会自动让位，不会误触；Ctrl+S / Ctrl+Shift+S / Ctrl+E 随时生效。");
     } else if (topic === "naming-spec") {
       helpDialogTitle.textContent = "编码匹配与命名规则";
-      addPara("GVMTCT 使用通用的「编码 ↔ 文件名」一一对应规则，不做曲谱或听音解析：", true);
+      addPara("GVMTCT 核心遵循通用的「时间轴编码 ↔ 图片文件名」一一对应规则（并附带乐器中立的单音辅助听音）：", true);
       appendStepsList(helpDialogBody, [
-        ["文件名即编码：", "把图片命名为 A1.png、PULSE.gif，即可自动匹配时间轴里的编码 A1、PULSE（不区分大小写）。"],
+        ["文件名即编码：", "把图片命名为 A4.png、C#5.gif、PULSE.gif，即可自动匹配时间轴里的对应编码（不区分大小写）。"],
         ["子文件夹自动识别：", "导入整文件夹时会安全递归最多 5 层、最多 1000 张图片，自动跳过隐藏目录与软链。"],
         ["清屏关键词：", "时间轴留空，或写 -、空、清屏、clear、none、blank，都表示让贴图暂时消失（不会误报缺图）。"],
         ["缺图安全容错：", "找不到对应图片的编码只会在轨道标红提示并留白，不会中断视频合成。"],
@@ -1093,18 +1144,21 @@
       helpDialogTitle.textContent = "贴图对齐与时间轴术语";
       appendKvTable(helpDialogBody, [
         ["左上角对齐 (0,0)", "X、Y 坐标指贴图左上角到视频左上角的像素距离，保证不同尺寸素材切换不乱跳"],
+        ["非破坏性剪辑", "只记录保留片段起止点与音频参数，绝不改写原视频文件，导出时一次编码出片"],
+        ["波纹删除", "删除某段视频后，后续视频片段与贴图自动同步前移无缝吸合"],
+        ["音轨波形底纹", "视频轨中实时绘制的声音起伏包络，用于快速肉眼定位休止与切点"],
         ["单时间戳 (.lrc/.txt)", "只写开始时间，每条自动延续到下一条开始；末条延续至视频结束"],
         ["双时间戳 (.srt)", "同时写开始与结束时间，轨道右侧以白色小竖线标示固定结束"],
         ["清屏留白", "斜纹空档区间，该时间段画面不显示任何贴图"],
         ["重叠裁决", "两段时间重叠时，统一由后开始的那一条覆盖前一条"],
       ]);
     } else {
-      helpDialogTitle.textContent = "GVMTCT 帮助";
-      addPara("GVMTCT（通用视频素材贴图合成工具）是一款面向本地使用的轻量视频贴图合成工作台。", true);
+      helpDialogTitle.textContent = "GVMTCT 使用指南";
+      addPara("GVMTCT（通用视频素材贴图合成工具）是一款完全离线的轻量级桌面视频剪辑、听音与贴图合成工作台。", true);
       appendStepsList(helpDialogBody, [
-        ["无边框一体化顶栏：", "「文件」打开视频、导入素材文件夹、保存与合成；「编辑」撤销与打轴；「视图」主题与轨道切换；「帮助」教程与环境检测。"],
-        ["免重传换图：", "视频选好后会在后台缓存，改选另一个图片文件夹点合成即可秒速重新导出。"],
-        ["窄屏自适应：", "窗口窄于 1100px 时右栏自动折叠到画面下方，摘要横条右侧仍保留紧凑「开始合成」按钮。"],
+        ["六组专业顶栏菜单：", "「文件」管理视频/素材与导出；「编辑」撤销与打轴；「剪辑」分割/入出点/波纹删段；「音频」自动听音与音量淡化；「视图」主题与缩放；「帮助」教程与环境检测。"],
+        ["三合一时间轴工作流：", "同时支持导入已有时间轴、单音乐器离线自动听音、空格手动打轴，且与视频剪辑波纹自动同步。"],
+        ["免重传换图与安全守卫：", "源视频打开后自动缓存，换整套素材文件夹可秒速重新导出；未保存的排版、剪辑或成品在关窗前均有提醒防丢。"],
       ]);
     }
 
@@ -1176,6 +1230,45 @@
       if (resetPosBtn) resetPosBtn.click();
     } else if (cmd === "clear-timeline") {
       if (clearTimelineBtn) clearTimelineBtn.click();
+    } else if (cmd === "split-clip") {
+      splitAtPlayhead();
+    } else if (cmd === "trim-in") {
+      trimVideoInOut("in");
+    } else if (cmd === "trim-out") {
+      trimVideoInOut("out");
+    } else if (cmd === "delete-clip") {
+      deleteSelectedVideoClip();
+    } else if (cmd === "reset-edit") {
+      resetAllVideoEdits();
+    } else if (cmd === "open-audio-pop") {
+      if (audioEditPop && audioEditMenuBtn && !audioEditMenuBtn.disabled) {
+        closeSpeedMenu();
+        closeTlMoreMenu();
+        audioEditPop.classList.remove("hidden");
+        audioEditMenuBtn.setAttribute("aria-expanded", "true");
+        if (editAudioVolSlider) editAudioVolSlider.focus();
+      }
+    } else if (cmd === "toggle-mute") {
+      if (sourceVideo.src && state.videoClips.length > 0) {
+        pushTimelineUndoSnapshot();
+        state.editAudio.muted = !state.editAudio.muted;
+        applyPreviewAudioSettings();
+        setDirtyFlag("edit", hasEffectiveVideoEdits());
+        updateEditToolbarUi();
+        syncMenuStates();
+        statusText.textContent = state.editAudio.muted ? "已开启静音导出（可按 Ctrl+Z 撤销）。" : "已取消静音导出。";
+      }
+    } else if (cmd === "reset-volume") {
+      if (sourceVideo.src && state.videoClips.length > 0) {
+        pushTimelineUndoSnapshot();
+        state.editAudio.volume = 1.0;
+        state.editAudio.muted = false;
+        applyPreviewAudioSettings();
+        setDirtyFlag("edit", hasEffectiveVideoEdits());
+        updateEditToolbarUi();
+        syncMenuStates();
+        statusText.textContent = "成片音量已恢复默认 100%。";
+      }
     } else if (cmd === "theme-dark") {
       applyTheme("dark");
       syncMenuStates();
@@ -1258,7 +1351,7 @@
     if (playIcon) playIcon.classList.toggle("hidden", isPlaying);
     if (pauseIcon) pauseIcon.classList.toggle("hidden", !isPlaying);
     playPauseBtn.setAttribute("aria-label", isPlaying ? "暂停" : "播放");
-    playPauseBtn.title = isPlaying ? "暂停" : "播放";
+    playPauseBtn.dataset.tipTitle = isPlaying ? "暂停" : "播放";
     if (videoStage) videoStage.classList.toggle("is-playing", isPlaying);
   }
 
@@ -4327,7 +4420,7 @@
     }
 
     if (e.altKey && !mod) {
-      const altMap = { KeyF: "file", KeyE: "edit", KeyV: "view", KeyH: "help" };
+      const altMap = { KeyF: "file", KeyE: "edit", KeyC: "clip", KeyA: "audio", KeyV: "view", KeyH: "help" };
       const targetMenu = altMap[e.code];
       if (targetMenu) {
         e.preventDefault();
@@ -5377,7 +5470,151 @@
     if (Number.isFinite(hVal) && hVal >= TL_MIN_HEIGHT && hVal <= TL_MAX_HEIGHT) savedTlHeight = hVal;
   } catch (_err) {}
 
+  // === Studio Rich Tooltip Engine (Premiere / Figma / CapCut style) ===
+  function setupStudioTooltips() {
+    if (!studioTooltip || !studioTipTitle || !studioTipKey || !studioTipDesc || !studioTipArrow) return;
+
+    let activeEl = null;
+    let showTimer = null;
+    let hideTimer = null;
+    let lastShownAt = 0;
+
+    const clearTimers = () => {
+      if (showTimer) {
+        clearTimeout(showTimer);
+        showTimer = null;
+      }
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    const hideTip = (immediate = false) => {
+      clearTimers();
+      activeEl = null;
+      studioTooltip.classList.remove("is-visible");
+      studioTooltip.setAttribute("aria-hidden", "true");
+      if (immediate) {
+        studioTooltip.classList.add("hidden");
+      } else {
+        hideTimer = setTimeout(() => {
+          if (!activeEl) studioTooltip.classList.add("hidden");
+        }, 120);
+      }
+    };
+
+    const positionAndShow = (el) => {
+      if (!el || !document.body.contains(el)) return;
+      const tipTitle = el.dataset.tipTitle || "";
+      if (!tipTitle) return;
+      const tipKey = el.dataset.tipKey || "";
+      const tipDesc = el.dataset.tipDesc || "";
+
+      studioTipTitle.textContent = tipTitle;
+      if (tipKey) {
+        studioTipKey.textContent = tipKey;
+        studioTipKey.classList.remove("hidden");
+      } else {
+        studioTipKey.classList.add("hidden");
+      }
+      if (tipDesc) {
+        studioTipDesc.textContent = tipDesc;
+        studioTipDesc.classList.remove("hidden");
+      } else {
+        studioTipDesc.classList.add("hidden");
+      }
+
+      studioTooltip.classList.remove("hidden", "is-below", "is-visible");
+      studioTooltip.style.left = "0px";
+      studioTooltip.style.top = "0px";
+
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        studioTooltip.classList.add("hidden");
+        return;
+      }
+      const tipRect = studioTooltip.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const gap = 9;
+      const margin = 8;
+
+      const placeBelow = rect.top < tipRect.height + gap + 12 && vh - rect.bottom > tipRect.height + gap;
+      studioTooltip.classList.toggle("is-below", placeBelow);
+
+      const centerX = rect.left + rect.width / 2;
+      let left = Math.round(centerX - tipRect.width / 2);
+      left = Math.max(margin, Math.min(vw - tipRect.width - margin, left));
+      const top = placeBelow
+        ? Math.min(vh - tipRect.height - margin, Math.round(rect.bottom + gap))
+        : Math.max(margin, Math.round(rect.top - tipRect.height - gap));
+
+      studioTooltip.style.left = `${left}px`;
+      studioTooltip.style.top = `${top}px`;
+
+      const arrowLeft = Math.max(10, Math.min(tipRect.width - 18, Math.round(centerX - left - 3.5)));
+      studioTipArrow.style.left = `${arrowLeft}px`;
+      studioTooltip.setAttribute("aria-hidden", "false");
+
+      requestAnimationFrame(() => {
+        if (activeEl === el) {
+          studioTooltip.classList.add("is-visible");
+          lastShownAt = Date.now();
+        }
+      });
+    };
+
+    const resolveTipTarget = (e) => {
+      if (e.target instanceof Element) {
+        const direct = e.target.closest("[data-tip-title]");
+        if (direct) return direct;
+        // Support disabled toolbar/transport buttons whose pointer events fall through to parent container
+        if (
+          e.target.closest(".tl-toolbar, .transport-bar, .pane-head-actions, .win-controls") &&
+          typeof document.elementFromPoint === "function"
+        ) {
+          const hit = document.elementFromPoint(e.clientX, e.clientY);
+          if (hit instanceof Element) {
+            return hit.closest("[data-tip-title]");
+          }
+        }
+      }
+      return null;
+    };
+
+    document.addEventListener(
+      "pointermove",
+      (e) => {
+        if (e.buttons !== 0) {
+          if (activeEl) hideTip(true);
+          return;
+        }
+        const target = resolveTipTarget(e);
+        if (target === activeEl) return;
+        if (!target) {
+          if (activeEl) hideTip(false);
+          return;
+        }
+        clearTimers();
+        activeEl = target;
+        const isWarm = Date.now() - lastShownAt < 260;
+        showTimer = setTimeout(() => {
+          if (activeEl === target) positionAndShow(target);
+        }, isWarm ? 55 : 280);
+      },
+      { passive: true }
+    );
+
+    document.addEventListener("pointerdown", () => hideTip(true), true);
+    document.addEventListener("keydown", () => hideTip(true), true);
+    document.addEventListener("scroll", () => hideTip(true), true);
+    window.addEventListener("blur", () => hideTip(true));
+    document.documentElement.addEventListener("mouseleave", () => hideTip(true));
+  }
+
   // === Boot ===
+  setupStudioTooltips();
   restoreLayoutPreference();
   setDirtyFlag("layout", false);
   setLeftTab(savedLeftTab, false);

@@ -74,7 +74,10 @@ def test_b4_and_ui3_frontend_contracts(tmp_path: Path) -> None:
     assert "pick_video_file" in js
     assert "recentVideosDrawer" in html
     assert "recentVideosSubmenu" in html
-    assert "文件(F)" not in html
+    for top_menu in ("文件(F)", "编辑(E)", "剪辑(C)", "音频(A)", "视图(V)", "帮助(H)"):
+        assert top_menu in html, f"Missing pro mnemonic menu label in index.html: {top_menu}"
+    assert 'id="studioTooltip"' in html
+    assert "setupStudioTooltips" in js
     assert "#0078d7" not in css
 
     node = shutil.which("node")
