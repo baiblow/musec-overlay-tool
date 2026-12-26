@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-24T14:54:57Z",
-  "updated_at": "2026-12-26T05:17:57Z",
+  "updated_at": "2026-12-26T05:23:14Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -21,11 +21,35 @@
       "size": 21909,
       "normalized_sha256": "84a3b4ab012846b9b388528abb80ec7a0cc09ad8642682edba2f78a5fd49df1b"
     },
+    "CONTRIBUTING.md": {
+      "role": "index",
+      "sha256": "54590ac7ebbb48f5652a06badc5c1c41c256715c77d37aaf4e6ff08903b53ca6",
+      "size": 1672,
+      "normalized_sha256": "54590ac7ebbb48f5652a06badc5c1c41c256715c77d37aaf4e6ff08903b53ca6"
+    },
+    "LICENSE": {
+      "role": "index",
+      "sha256": "a19cead3b42660b4c9e36e26e529f192821e1f34e51d0b2d1d37404a167692bd",
+      "size": 2315,
+      "normalized_sha256": "a19cead3b42660b4c9e36e26e529f192821e1f34e51d0b2d1d37404a167692bd"
+    },
+    "README.md": {
+      "role": "index",
+      "sha256": "88399b4cc982e15a02c885721806a457ad572363377c1dbd2e5988de43501d63",
+      "size": 7301,
+      "normalized_sha256": "88399b4cc982e15a02c885721806a457ad572363377c1dbd2e5988de43501d63"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "role": "index",
+      "sha256": "1194dfc19c1c18af6406ac87e435b0cae4e132df1eadde1f4d612622ea19b5be",
+      "size": 1730,
+      "normalized_sha256": "1194dfc19c1c18af6406ac87e435b0cae4e132df1eadde1f4d612622ea19b5be"
+    },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "81940f150e78f875ee5d8fbdaa9b7996d7fd0a1e1b426b9ece82a4fbf8125a6e",
-      "size": 19486,
-      "normalized_sha256": "81940f150e78f875ee5d8fbdaa9b7996d7fd0a1e1b426b9ece82a4fbf8125a6e"
+      "sha256": "8471081a39985d69a1dc942528fbce9b420601dab66eac5777e957e423dad45f",
+      "size": 20919,
+      "normalized_sha256": "8471081a39985d69a1dc942528fbce9b420601dab66eac5777e957e423dad45f"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -212,9 +236,9 @@
     },
     "packaging/build_portable.py": {
       "role": "index",
-      "sha256": "ae3f1d776b0da2b178186697c7f4a968e90d8856bf2ea4ce073d958065527092",
-      "size": 8138,
-      "normalized_sha256": "ae3f1d776b0da2b178186697c7f4a968e90d8856bf2ea4ce073d958065527092"
+      "sha256": "4a91790950f0414e693d1e87fb4e7af71ebd806ed4eab139cb97163354d1abce",
+      "size": 8506,
+      "normalized_sha256": "4a91790950f0414e693d1e87fb4e7af71ebd806ed4eab139cb97163354d1abce"
     },
     "packaging/generate_icon.py": {
       "role": "index",
