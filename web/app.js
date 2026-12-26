@@ -1035,84 +1035,80 @@
       title.textContent = "GVMTCT";
       const sub = document.createElement("div");
       sub.className = "about-subtitle";
-      sub.textContent = "通用视频素材贴图合成工具（General Video Material & Timeline Compositing Tool）";
+      sub.textContent = "General Video Material & Timeline Compositing Tool";
       meta.append(title, sub);
       hero.append(img, meta);
       helpDialogBody.appendChild(hero);
-      addPara("完全离线的桌面视频贴图合成工作台：集成了单管道静图/循环 GIF 透明合成、轻量非破坏性视频剪辑与音轨波形可视化、成片音量与淡化处理，以及乐器中立的单音乐器离线自动听音导轴。", true);
+      addPara("本地离线视频贴图合成工作台。支持时间轴驱动静图与循环 GIF 透明叠加、非破坏性单视频剪辑、音轨波形与音量淡化及单音乐器离线听音。", true);
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
-        ["渲染架构", "非破坏性切片底片 + 单条 RGBA 管道 + 单次 FFmpeg overlay"],
-        ["音频引擎", "音轨波形可视化 + 0%–200% 增益/淡化 + 离线 FFT-YIN 单音听音"],
-        ["输出编码", "libx264 + yuv420p + faststart（MP4）"],
-        ["对齐基准", "贴图统一左上角 (0, 0) 对齐"],
-        ["运行模式", hasPywebviewApi() ? "无边框桌面窗口模式 (pywebview)" : "本地浏览器模式"],
+        ["渲染管线", "单条 RGBA 管道 + 单次 overlay"],
+        ["音频处理", "波形抽样 / 0%–200% 音量 / 淡入淡出 / 离线 FFT-YIN 听音"],
+        ["输出格式", "MP4 (libx264 / yuv420p / faststart)"],
+        ["对齐基准", "左上角 (0, 0)"],
+        ["运行模式", hasPywebviewApi() ? "桌面窗口 (pywebview)" : "浏览器模式"],
       ]);
     } else if (topic === "tutorial") {
       helpDialogTitle.textContent = "5 步实操教程";
-      addPara("只需 5 步即可完成视频剪辑、自动/手动对轴与贴图合成：", true);
       appendStepsList(helpDialogBody, [
-        ["1. 打开源视频：", "点击顶部「文件 → 打开源视频…」，或直接把视频拖进中间画面（不修改原视频；打开过的视频会记在左栏底部「历史视频」一键秒开）。"],
-        ["2. 导入图片素材：", "在左栏「图片素材」点文件夹图标导入整套图片文件夹（支持子目录自动识别）；改图后点刷新图标同步，点 ＋ 追加或覆盖单张图。"],
-        ["3. 波形剪辑与调音（可选）：", "看着底部视频轨的声音波形，按 S 分割、点选废段按 Delete 波纹删除（贴图自动同步前移）、按 I/O 去头尾；点「音频 ▾」可调 0%–200% 音量、静音或片头片尾淡入淡出。"],
-        ["4. 准备时间轴：", "左栏「时间轴来源」支持三种方式：直接「导入文件」（.srt/.lrc/.txt）、对单音乐器独奏一键「自动听音」，或切到「手动打轴」按空格踩点。"],
-        ["5. 摆位置并合成导出：", "在画面上拖动贴图框定位置、拉右下角小白块调大小，点击右栏「开始合成视频」或按 Ctrl+E。换另一套素材文件夹无需重传视频，秒速重新出片！"],
+        ["打开源视频：", "文件(F) → 打开源视频，或直接拖入画面。"],
+        ["导入素材：", "左栏「素材库」导入图片文件夹，文件名即编码（不区分大小写）。"],
+        ["剪辑与音频（可选）：", "按 S 分割、Delete 波纹删除、I / O 标记出入点；「音频」调节音量与淡入淡出。"],
+        ["载入时间轴：", "左栏「时间轴来源」选择导入文件、自动听音或手动打轴。"],
+        ["调整与导出：", "画面拖动贴图框定位置与大小，按 Ctrl+E 合成并保存 MP4。"],
       ]);
     } else if (topic === "editing-audio") {
       helpDialogTitle.textContent = "视频剪辑与音频处理";
-      addPara("所有剪辑操作均为非破坏性，绝不改写原视频文件，也不产生庞大的中间缓存视频：", true);
+      addPara("剪辑参数仅记录起止区间，不修改原视频文件，导出时一次编码。", true);
       appendStepsList(helpDialogBody, [
-        ["声音波形定位：", "载入带音轨视频后，视频轨会自动绘制波形底纹，方便肉眼快速找到停顿、杂音与错音切点。"],
-        ["分割与波纹删段：", "按 S（或点击分割图标）在播放头处切开视频；选中多余片段按 Delete 波纹删除，后续画面与贴图自动无缝吸合，接缝自动做微淡化防爆音。"],
-        ["入出点与把手微调：", "按 I / O 快速裁去播放头之前或之后的画面，也可直接拖拽视频片段左右边缘手柄精修边界。"],
-        ["音量、静音与淡入淡出：", "打开「音频 ▾」可调 0%–200% 音量（浏览器预览上限 100%，超出增益在导出 MP4 时真实生效）、一键静音导出及 0–3 秒首尾音画淡入淡出。"],
-        ["纯剪辑直出与统一撤销：", "哪怕不加任何贴图也可直接导出剪辑成品 MP4；按 Ctrl+Z 可将视频剪辑、音频修改与贴图波纹联动整步原子撤回。"],
+        ["波形定位：", "视频轨自动绘制音轨峰值波形，便于定位切点与停顿。"],
+        ["分割与波纹删除：", "S 在播放头切开，Delete 删除选中段并自动前移后续片段与贴图。"],
+        ["出入点与裁剪：", "I / O 裁去播放头前后画面，或直接拖动视频片段边缘微调。"],
+        ["音量与淡化：", "支持 0%–200% 音量（超过 100% 导出时生效）、静音导出及 0–3s 首尾淡入淡出。"],
+        ["纯剪辑导出：", "无时间轴与贴图时可直接导出剪辑成品。"],
       ]);
     } else if (topic === "auto-pitch") {
       helpDialogTitle.textContent = "离线自动听音指南";
-      addPara("内置轻量、完全离线、乐器中立的单音乐器音高识别引擎（零云端上传、零重型模型）：", true);
+      addPara("内置离线单音音高识别，输出标准时间轴与 .lrc。", true);
       appendStepsList(helpDialogBody, [
-        ["适用与边界：", "适合笛子、箫、竖笛、口风琴、萨克斯、二胡、小提琴等单音乐器独奏；不适合吉他/钢琴多音和弦或带人声伴奏的流行歌。"],
-        ["与视频剪辑严丝合缝：", "若你先删掉了吹错的中间片段再点自动听音，引擎会自动只听保留片段（且不受导出静音或淡入淡出影响），识别出的时间戳直接对齐剪后成片。"],
-        ["音域与半音匹配：", "默认「按素材库自动推断」音域并自动对齐素材文件名里的升降号（如 C#5 / Db5）与大小写；可按需切换快速吐音或强过滤杂音灵敏度。"],
-        ["高级微调：", "展开高级参数可调整最短音长、静音清屏阈值、基准音高（A4 = 440 Hz / 442 Hz）及「同音吐音重触发」。"],
+        ["适用范围：", "适用于单音乐器独奏（笛、箫、竖笛、口风琴、萨克斯、二胡、小提琴等）；不适用于和弦或带伴奏音频。"],
+        ["剪辑联动：", "已删片段不参与识别，识别结果自动对齐剪后成片时间。"],
+        ["音域与半音：", "默认按素材库推断音域并匹配文件名中的升降号及大小写。"],
+        ["高级参数：", "可调最短音长、静音清屏阈值、基准音高（440 / 442 Hz）及同音重触发。"],
       ]);
     } else if (topic === "shortcuts") {
       helpDialogTitle.textContent = "功能与快捷键";
       appendKvTable(helpDialogBody, [
-        ["Ctrl + S", "保存时间轴与贴图排版（二次静默覆写原文件）"],
-        ["Ctrl + Shift + S", "时间轴另存为（.lrc / .srt）"],
-        ["Ctrl + E", "合成并导出 MP4"],
-        ["Ctrl + Z", "撤销最近一步时间轴 / 视频剪辑 / 音频修改（最多 20 步）"],
-        ["S / I / O / Delete（非打轴模式）", "分割视频 / 设为片头入点 / 设为片尾出点 / 波纹删段"],
-        ["Space（导入文件 / 自动听音）", "播放 / 暂停源视频"],
-        ["Space / C / Backspace（手动打轴）", "打下一拍 / 清屏留白 / 撤回上一拍"],
-        ["Tab / Enter / F2（轨道片段）", "聚焦 / 跳转起点 / 切列表编辑编码"],
-        ["Ctrl + 滚轮", "在鼠标位置缩放时间轴轨道"],
-        ["Alt + F / E / C / A / V / H", "打开顶部对应主菜单"],
-        ["Esc", "关闭当前弹窗或菜单"],
+        ["Ctrl + S", "保存时间轴与排版"],
+        ["Ctrl + Shift + S", "另存为 (.lrc / .srt)"],
+        ["Ctrl + E", "导出 MP4"],
+        ["Ctrl + Z", "撤销（最多 20 步）"],
+        ["S / I / O / Delete", "分割 / 标记入点 / 标记出点 / 波纹删除"],
+        ["Space", "播放 / 暂停（手动打轴模式下为打下一拍）"],
+        ["C / Backspace", "手动打轴：插入清屏 / 撤回上一拍"],
+        ["Tab / Enter / F2", "轨道片段：聚焦 / 跳转 / 编辑"],
+        ["Ctrl + 滚轮", "缩放时间轴"],
+        ["Alt + F / E / C / A / V / H", "打开顶部菜单"],
+        ["Esc", "关闭弹窗或菜单"],
       ]);
-      addNote("在文本框、输入框或下拉框里打字时，Ctrl+Z、空格与剪辑键会自动让位，不会误触；Ctrl+S / Ctrl+Shift+S / Ctrl+E 随时生效。");
     } else if (topic === "naming-spec") {
       helpDialogTitle.textContent = "编码匹配与命名规则";
-      addPara("GVMTCT 核心遵循通用的「时间轴编码 ↔ 图片文件名」一一对应规则（并附带乐器中立的单音辅助听音）：", true);
       appendStepsList(helpDialogBody, [
-        ["文件名即编码：", "把图片命名为 A4.png、C#5.gif、PULSE.gif，即可自动匹配时间轴里的对应编码（不区分大小写）。"],
-        ["子文件夹自动识别：", "导入整文件夹时会安全递归最多 5 层、最多 1000 张图片，自动跳过隐藏目录与软链。"],
-        ["清屏关键词：", "时间轴留空，或写 -、空、清屏、clear、none、blank，都表示让贴图暂时消失（不会误报缺图）。"],
-        ["缺图安全容错：", "找不到对应图片的编码只会在轨道标红提示并留白，不会中断视频合成。"],
+        ["文件名即编码：", "图片主干名对应时间轴编码（如 A4.png → A4），不区分大小写。"],
+        ["子目录扫描：", "自动递归最多 5 层、1000 张图片，跳过隐藏目录与软链。"],
+        ["清屏词：", "留空或写 -、空、清屏、clear、none、blank 即隐藏贴图。"],
+        ["缺图容错：", "未匹配编码在轨道标红并保持透明，不中断合成。"],
       ]);
     } else if (topic === "naming-priority") {
       helpDialogTitle.textContent = "同编码多格式优先级";
-      addPara("导入的文件夹内若出现相同编码，系统严格按「目录深浅 → 图片格式」两级规则选用：", true);
       appendKvTable(helpDialogBody, [
-        ["目录层级优先", "外层根目录图片绝对优先于深层子目录（防止旧备份盖掉新图）"],
-        ["同层第 1 优先", ".gif（循环动图，按取模时间确定性重播）"],
-        ["同层第 2 优先", ".png（推荐无损透明静图）"],
-        ["同层第 3 优先", ".webp（动图 WebP 仅取首帧并告警）"],
-        ["同层第 4–5 优先", ".jpg / .jpeg（按 EXIF 方向自动旋正）"],
+        ["目录层级", "浅层目录优先于深层子目录"],
+        ["第 1 优先", ".gif（循环动图）"],
+        ["第 2 优先", ".png"],
+        ["第 3 优先", ".webp（动图仅取首帧）"],
+        ["第 4–5 优先", ".jpg / .jpeg（按 EXIF 旋正）"],
       ]);
-      addNote("提示：通过 ＋ 手动添加的图片永远优先覆盖文件夹内的同名编码，并自动解除之前点 × 的单张排除。");
+      addNote("手动添加的单张图片优先覆盖文件夹内同名编码。");
     } else if (topic === "sysinfo" || topic === "ffmpeg") {
       helpDialogTitle.textContent = topic === "ffmpeg" ? "FFmpeg 环境检测" : "系统信息";
       const h = state.healthData;
@@ -1125,40 +1121,38 @@
       appendKvTable(helpDialogBody, [
         ["软件名称", "GVMTCT"],
         ["运行形态", modeLabel],
-        ["服务状态", h && h.status === "ok" ? "正常运行" : "未连接或异常"],
-        ["合成管线", h && h.pipeline_ready ? "已就绪" : "缺少 FFmpeg / FFprobe"],
-        ["FFmpeg 状态", ff.available ? `可用（${srcLabel}）` : "缺失"],
-        ["FFprobe 状态", fp.available ? `可用（${probeSrc}）` : "缺失"],
-        ["临时工作目录", (h && h.work_root) || "—"],
-        ["当前源视频", currentVidName ? `${currentVidName} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
+        ["服务状态", h && h.status === "ok" ? "正常" : "异常"],
+        ["合成管线", h && h.pipeline_ready ? "就绪" : "缺少 FFmpeg / FFprobe"],
+        ["FFmpeg", ff.available ? `可用（${srcLabel}）` : "缺失"],
+        ["FFprobe", fp.available ? `可用（${probeSrc}）` : "缺失"],
+        ["工作目录", (h && h.work_root) || "—"],
+        ["当前视频", currentVidName ? `${currentVidName} (${state.videoWidth}×${state.videoHeight})` : "未加载"],
         ["窗口视口", `${window.innerWidth} × ${window.innerHeight}`],
       ]);
       if (topic === "ffmpeg") {
         addNote(
           h && h.pipeline_ready
-            ? "FFmpeg 与 FFprobe 均已就绪（Windows 下已隐藏命令行黑框）。"
-            : "缺少内置组件：请保持完整程序文件夹，不要把 GVMTCT.exe 单独拖到桌面运行。"
+            ? "FFmpeg 与 FFprobe 已就绪。"
+            : "缺少内置组件：请保持完整程序目录，勿单独移动 GVMTCT.exe。"
         );
       }
     } else if (topic === "terms") {
       helpDialogTitle.textContent = "贴图对齐与时间轴术语";
       appendKvTable(helpDialogBody, [
-        ["左上角对齐 (0,0)", "X、Y 坐标指贴图左上角到视频左上角的像素距离，保证不同尺寸素材切换不乱跳"],
-        ["非破坏性剪辑", "只记录保留片段起止点与音频参数，绝不改写原视频文件，导出时一次编码出片"],
-        ["波纹删除", "删除某段视频后，后续视频片段与贴图自动同步前移无缝吸合"],
-        ["音轨波形底纹", "视频轨中实时绘制的声音起伏包络，用于快速肉眼定位休止与切点"],
-        ["单时间戳 (.lrc/.txt)", "只写开始时间，每条自动延续到下一条开始；末条延续至视频结束"],
-        ["双时间戳 (.srt)", "同时写开始与结束时间，轨道右侧以白色小竖线标示固定结束"],
-        ["清屏留白", "斜纹空档区间，该时间段画面不显示任何贴图"],
-        ["重叠裁决", "两段时间重叠时，统一由后开始的那一条覆盖前一条"],
+        ["左上角对齐 (0,0)", "X、Y 为贴图左上角相对视频左上角的像素坐标"],
+        ["非破坏性剪辑", "不修改原视频，导出时按片段区间一次编码"],
+        ["波纹删除", "删除片段后自动前移后续画面与贴图"],
+        ["单时间戳 (.lrc/.txt)", "仅记起点，自动延续至下一条或片尾"],
+        ["双时间戳 (.srt)", "显式指定起止时间，轨道右侧以白线标示"],
+        ["清屏留白", "斜纹空档，该区间不显示贴图"],
+        ["重叠裁决", "时间重叠时以后开始条目覆盖前者"],
       ]);
     } else {
       helpDialogTitle.textContent = "GVMTCT 使用指南";
-      addPara("GVMTCT（通用视频素材贴图合成工具）是一款完全离线的轻量级桌面视频剪辑、听音与贴图合成工作台。", true);
       appendStepsList(helpDialogBody, [
-        ["六组专业顶栏菜单：", "「文件」管理视频/素材与导出；「编辑」撤销与打轴；「剪辑」分割/入出点/波纹删段；「音频」自动听音与音量淡化；「视图」主题与缩放；「帮助」教程与环境检测。"],
-        ["三合一时间轴工作流：", "同时支持导入已有时间轴、单音乐器离线自动听音、空格手动打轴，且与视频剪辑波纹自动同步。"],
-        ["免重传换图与安全守卫：", "源视频打开后自动缓存，换整套素材文件夹可秒速重新导出；未保存的排版、剪辑或成品在关窗前均有提醒防丢。"],
+        ["菜单栏：", "文件(F) 导入与导出；编辑(E) 撤销与打轴；剪辑(C) 分割与裁剪；音频(A) 听音与音量；视图(V) 主题与缩放；帮助(H) 文档与检测。"],
+        ["工作流：", "导入视频与素材文件夹 → 按需剪辑调音 → 导入/听音/手动生成时间轴 → 拖动贴图定位并导出 MP4。"],
+        ["换肤复用：", "源视频已缓存时，更换素材文件夹可直接重新导出。"],
       ]);
     }
 
@@ -1256,7 +1250,7 @@
         setDirtyFlag("edit", hasEffectiveVideoEdits());
         updateEditToolbarUi();
         syncMenuStates();
-        statusText.textContent = state.editAudio.muted ? "已开启静音导出（可按 Ctrl+Z 撤销）。" : "已取消静音导出。";
+        statusText.textContent = state.editAudio.muted ? "已开启静音导出" : "已取消静音导出";
       }
     } else if (cmd === "reset-volume") {
       if (sourceVideo.src && state.videoClips.length > 0) {
@@ -1984,8 +1978,8 @@
       assetsSummary.textContent = `已添加 ${total} 张图片`;
       assetsSummary.title = `共 ${total} 张手动添加的图片`;
     } else {
-      assetsSummary.textContent = "点击文件夹导入整套图，或点 ＋ 添加";
-      assetsSummary.title = "支持 PNG / JPG / JPEG / WebP / GIF，也可直接拖入图片";
+      assetsSummary.textContent = "未导入素材";
+      assetsSummary.removeAttribute("title");
     }
     if (clearAssetsBtn) {
       clearAssetsBtn.classList.toggle("hidden", total === 0 && !state.desktopFolderId && !state.browserDirHandle);
@@ -1998,7 +1992,7 @@
     if (state.previewAssetMap.size === 0) {
       const empty = document.createElement("div");
       empty.className = "asset-empty-hint";
-      empty.textContent = "尚未导入图片。点击上方文件夹图标选择整套素材，或把图片直接拖到这里。";
+      empty.textContent = "拖入图片，或导入素材文件夹";
       assetGrid.appendChild(empty);
       return;
     }
@@ -2562,7 +2556,7 @@
           fetchVideoWaveform(data.video_id);
           invalidateTimelineCache();
           videoMetaBadge.textContent = `${state.videoWidth}×${state.videoHeight} · ${data.fps}fps · ${(state.videoDurationMs / 1000).toFixed(1)}s`;
-          videoCacheHint.textContent = "源视频已就绪：改选素材文件夹或调坐标可直接重新导出，无需重传";
+          videoCacheHint.textContent = "源视频已缓存，换图或调坐标免重传";
           if (Array.isArray(data.recent_videos)) {
             state.recentVideos = data.recent_videos;
           }
@@ -2786,7 +2780,7 @@
     commitClipEdit(res.clips, {
       selectClipId: res.rightId,
       keepOutMs: outMs,
-      statusMessage: `已在 ${formatSec(outMs)}s 处分割视频（当前共 ${res.clips.length} 段，可按 Ctrl+Z 撤销）。`,
+      statusMessage: `已分割（${formatSec(outMs)}s，共 ${res.clips.length} 段）`,
     });
   }
 
@@ -2805,7 +2799,7 @@
     commitClipEdit(res.clips, {
       selectClipId: nextSel,
       keepOutMs: seamOutMs,
-      statusMessage: "已删除选中片段，后续画面与贴图已自动波纹前移（可按 Ctrl+Z 撤销）。",
+      statusMessage: "已波纹删除选中片段",
     });
   }
 
@@ -2822,7 +2816,7 @@
     commitClipEdit(res.clips, {
       selectClipId: res.clips[0] ? res.clips[0].id : null,
       keepOutMs: nextOut,
-      statusMessage: edge === "in" ? "已裁掉播放头之前的片头（可按 Ctrl+Z 撤销）。" : "已裁掉播放头之后的片尾（可按 Ctrl+Z 撤销）。",
+      statusMessage: edge === "in" ? "已标记入点" : "已标记出点",
     });
   }
 
@@ -2851,7 +2845,7 @@
     updateOverlayVisual(true);
     updatePlayheadPosition(false);
     updateOutputSummary();
-    statusText.textContent = "已还原为完整源视频与默认音频设置（可按 Ctrl+Z 撤销）。";
+    statusText.textContent = "已重置视频剪辑与音频";
   }
 
   function enforceEditedPlaybackStep() {
@@ -3402,7 +3396,7 @@
     if (tapQueuePreview) tapQueuePreview.classList.toggle("hidden", !hasQueue);
 
     if (queueProgressText) {
-      queueProgressText.textContent = hasQueue ? `清单进度：${cur} / ${len}` : "清单未填写（填好后按空格踩点）";
+      queueProgressText.textContent = hasQueue ? `进度 ${cur} / ${len}` : "进度 0 / 0";
     }
     if (resetQueuePtrBtn) {
       resetQueuePtrBtn.classList.toggle("hidden", !hasQueue || cur === 0);
@@ -3521,7 +3515,7 @@
       const emptyTd = document.createElement("td");
       emptyTd.colSpan = 5;
       emptyTd.className = "empty-row";
-      emptyTd.textContent = "还没有时间点：请导入已有文件，或切到「手动打轴」按空格记录。";
+      emptyTd.textContent = "暂无时间点";
       emptyTr.appendChild(emptyTd);
       timelineBody.appendChild(emptyTr);
       updateOutputSummary();
@@ -5370,7 +5364,7 @@
     renderTimelineTable();
     updateMissingCheck();
     updateOutputSummary();
-    statusText.textContent = "已调整视频片段裁剪边界（可按 Ctrl+Z 撤销）。";
+    statusText.textContent = "已调整片段边界";
   };
   window.addEventListener("pointerup", endClipTrimDrag);
   window.addEventListener("pointercancel", endClipTrimDrag);
