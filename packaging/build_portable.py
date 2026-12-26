@@ -8,6 +8,8 @@ Output:
       ├─ GVMTCT.exe                  (double-click to open native desktop app window, no black console)
       ├─ 使用手册.md                   (full user manual in Markdown)
       ├─ 使用说明.txt                  (quick-start plain-text guide for Windows Notepad)
+      ├─ LICENSE                     (MITNC-1.0 project license)
+      ├─ THIRD_PARTY_NOTICES.md      (third-party license attribution)
       ├─ 使用浏览器模式启动.bat          (optional fallback launcher opening in Chrome/Edge)
       ├─ bin/ffmpeg.exe
       ├─ bin/ffprobe.exe
@@ -171,6 +173,10 @@ def main() -> int:
         manual_src = project_root / "docs" / "USER_MANUAL.md"
         if manual_src.is_file():
             shutil.copy2(manual_src, dist_app_dir / "使用手册.md")
+        for notice_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            notice_src = project_root / notice_name
+            if notice_src.is_file():
+                shutil.copy2(notice_src, dist_app_dir / notice_name)
 
         readme_path = dist_app_dir / "使用说明.txt"
         readme_path.write_text(
