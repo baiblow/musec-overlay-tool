@@ -8,7 +8,7 @@ Output:
       ├─ GVMTCT.exe                  (double-click to open native desktop app window, no black console)
       ├─ 使用手册.md                   (full user manual in Markdown)
       ├─ 使用说明.txt                  (quick-start plain-text guide for Windows Notepad)
-      ├─ LICENSE                     (MITNC-1.0 project license)
+      ├─ LICENSE                     (GVMTCT Noncommercial + No-Claude license)
       ├─ THIRD_PARTY_NOTICES.md      (third-party license attribution)
       ├─ 使用浏览器模式启动.bat          (optional fallback launcher opening in Chrome/Edge)
       ├─ bin/ffmpeg.exe

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0%20(MIT%20%2B%20No%20Claude)-blue.svg" alt="License: MITNC-1.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%20%2B%20No%20Claude-orange.svg" alt="License: Noncommercial + No Claude" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg" alt="Platform: Windows" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Runtime-100%25%20Offline-2ea44f.svg" alt="100% Offline" />
@@ -112,7 +112,18 @@ node --test tests/js/timeline_core.test.js
 
 ---
 
-## 开源协议与第三方声明
+## 许可协议与第三方声明
 
-- **本项目源码与文档**：采用 **[MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE)**（SPDX 自定义标识：`LicenseRef-MITNC-1.0`）。在保留传统 MIT 全部自由使用、修改、分发与商用授权的前提下，明确排除了 Anthropic, PBC 及其旗下模型/爬虫/训练管线（包括但不限于 Claude 与 Claude Code）的访问、抓取与训练权限。
+- **本项目源码与文档**：采用 **[GVMTCT Noncommercial + No-Claude License](./LICENSE)**（基于 `PolyForm Noncommercial License 1.0.0` 修改并附加 No-Claude 排除条款，属非商业源码公开协议）：
+  - **允许**：个人免费使用、学习研究、公益/教育等非营利使用与免费分享；用户使用本软件导出的个人视频和时间轴文件归创作者本人所有，不受本软件非商业限制；
+  - **严禁**：出售、转售、打包收费、换皮牟利或任何商业获利行为（商业授权请另行联系作者）；
+  - **排除对象**：明确禁止 Anthropic, PBC 及其旗下 Claude 系列模型、爬虫与训练/评估管线访问、抓取或训练本项目内容。
 - **第三方组件**：预编译便携包随附的 FFmpeg / FFprobe 遵循 **GNU GPL v3**，其余依赖许可明细见 **[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)** 与 **[bin/FFMPEG_LICENSE.txt](./bin/FFMPEG_LICENSE.txt)**。
+
+---
+
+## 致谢（Acknowledgements）
+
+- **许可文本参考**：感谢 [PolyForm Project](https://polyformproject.org/) 提供的 `PolyForm Noncommercial License 1.0.0` 非商业软件许可蓝本，以及开源社区 `MITNC-1.0` 对 No-Claude 排除条款的起草参考。
+- **工程方法与协作工具**：本项目采用轻量级 **SDD（Spec-Driven Development，规格驱动开发）** 维护迭代契约（见 [`docs/CONSTITUTION.md`](./docs/CONSTITUTION.md) 与 `docs/specs/`），并感谢 **AOCI** 提供仓库级认知索引工具支持（仓库中的 `aoci*.txt` 与 `.aoci/` 仅用于辅助跨会话代码认知对齐）。
+- **开源基石**：感谢 [FFmpeg](https://ffmpeg.org/)、[Python](https://www.python.org/)、[FastAPI](https://fastapi.tiangolo.com/)、[Pillow](https://python-pillow.org/)、[NumPy](https://numpy.org/)、[pywebview](https://pywebview.flowrl.com/) 与 [PyInstaller](https://pyinstaller.org/) 等优秀开源项目。

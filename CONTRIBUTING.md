@@ -29,4 +29,4 @@ node --test tests/js/timeline_core.test.js
 
 - **反馈 Bug**：请附带操作系统版本、复现步骤、源视频编码/分辨率信息（如有）以及错误提示截图或日志片段。
 - **提交 PR**：请保持单次 PR 聚焦单一主题；跨模块架构改动建议先在 `docs/specs/` 下参照 `docs/SPEC_TEMPLATE.md` 补充规格说明并附对应单元测试。
-- **许可约定**：向本仓库提交贡献即视为同意按根目录 [`LICENSE`](./LICENSE)（`MITNC-1.0`）发布该贡献内容。
+- **许可约定**：向本仓库提交贡献即视为同意按根目录 [`LICENSE`](./LICENSE)（GVMTCT Noncommercial + No-Claude License）发布该贡献内容。

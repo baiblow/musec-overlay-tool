@@ -1,6 +1,6 @@
 # 第三方开源组件与许可声明（Third-Party Notices）
 
-本项目（GVMTCT）自身源码采用根目录 [LICENSE](./LICENSE) 中的 **MIT + NO CLAUDE License (`MITNC-1.0`)** 发布。
+本项目（GVMTCT）自身源码采用根目录 [LICENSE](./LICENSE) 中的 **GVMTCT Noncommercial + No-Claude License**（基于 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0) 修改并附加 No-Claude 排除条款）发布。
 
 本项目依赖或随预编译 Windows 便携版分发的第三方组件各自保留其原始版权与开源协议：
 
